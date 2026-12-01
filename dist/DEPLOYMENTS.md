@@ -74,7 +74,7 @@ Cloud box, **always-on**. Hostname `ubuntu-8gb-hel1-2`. **Designated production 
 personal page + web pages). Oracle A1 is dev/demo.
 - Specs: **4 vCPU / 8 GB**, Ubuntu 26.04 LTS (x86-64), 75 GB disk. IPv4 + IPv6 (`2a01:4f9:c014:37cd::1`).
 - CPU: AMD EPYC-Rome (KVM, shared vCPU line), AES-NI/SHA-NI/AVX2. No swap.
-- Access: ssh alias **`hetzner`** → user **`root`** (Hetzner default; no `ubuntu` user), key `~/.ssh/id_ed25519`.
+- Access: ssh alias **`hetzner`** → user **`root`** (Hetzner default; no `ubuntu` user), key `~/.ssh/id_ed25519_hetzner` (comment `wsl-workstation-hetzner-deploy`; `IdentitiesOnly yes`, alias also matches `89.167.89.235` so scripts using `root@89.167.89.235` pick it up).
 - Build validated: 80/80 ctest on the newest toolchain (gcc 15.2, cmake 4.2). One fix it surfaced:
   `migrate_test.c` needed `#include <stdlib.h>` for `mkdtemp` (gcc 14+/C23) — `2cdfc71`.
 - **cellar RUNNING as a service (2026-07-02):**
