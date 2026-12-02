@@ -115,9 +115,65 @@ Proposed shape:
   with passkey; email code + TOTP/recovery codes remain as recovery.
 - Passkey login satisfies MFA by itself (user verification), so skip the TOTP challenge.
 
-## 6. Suggested order
+## 7. Decision: Sign in with Google + Apple (no email sender for now)
 
-1. Pick and configure an email provider (unblocks verification in production).
+Decided 2026-12-02: account creation via Google and Apple only; passkeys next; password
+signup off. No SMTP provider needed for this phase.
+
+Cost: Google is free. Apple needs the Apple Developer Program ($99/yr). App Store
+guideline 4.8 requires Sign in with Apple in an iOS app that offers Google sign-in.
+
+### Config (what exists today)
+
+Env:
+```
+CEL_OAUTH_PROVIDERS=google,apple
+CEL_OAUTH_GOOGLE_CLIENT_ID=xxxx.apps.googleusercontent.com   # web client id
+CEL_OAUTH_APPLE_CLIENT_ID=com.yourapp.id                      # bundle id or Services ID
+CEL_OAUTH_GOOGLE_TRUSTED_DOMAINS=gmail.com,googlemail.com
+CEL_OAUTH_APPLE_TRUSTED_DOMAINS=privaterelay.appleid.com,icloud.com,me.com,mac.com
+```
+Issuer + JWKS for `google` and `apple` are built in (`src/core/oauth.c`
+`provider_defaults`). Per-app client id can be set in the bundle `_oauth.<provider>.client_id`.
+Apple's string `"email_verified": "true"` is handled.
+
+Bundle: a role with `"self_register": true` in `_roles` is required for OAuth
+auto-provisioning (`cel_role_default_signup`).
+
+Client: obtain the provider ID token, `POST /auth/oauth {provider, id_token, nonce?}`.
+Apple sends the user's name only on the first authorization; the client must capture it.
+
+### Gaps found (need code changes; not fixed yet)
+
+**G1. One audience per provider; strict `azp` check breaks Google on mobile.**
+`cel_oauth_verify` accepts a single expected audience and rejects any token whose `azp`
+differs from it. In practice:
+- Google iOS/Android with `serverClientID`: `aud` = web client id, `azp` = iOS/Android
+  client id → rejected ("azp mismatch").
+- Apple: native iOS tokens have `aud` = bundle id, web tokens have `aud` = Services ID →
+  only one of the two can be accepted.
+Fix: allow a list of accepted client ids per provider (`CLIENT_ID=a,b,c` and/or bundle
+list) and accept `azp` if it is in that list.
+
+**G2. Password signup can't be disabled while keeping OAuth signup.**
+Both `/auth/register` and OAuth auto-provisioning use the same `self_register` role.
+Fix: a switch such as `CEL_PASSWORD_SIGNUP=0` (or a bundle flag) that makes
+`/auth/register` return 403 while OAuth still provisions.
+
+**G3. New OAuth users aren't marked email-verified unless the domain is trusted.**
+`email_verified_at` is set only when the email's domain is in TRUSTED_DOMAINS. Google
+Workspace users (custom domains) and Apple users sharing a real non-Apple address stay
+"unverified", so app gates like classifieds' `email_not_verified` would block them.
+Fix: on fresh provisioning (no existing account), trust the provider's
+`email_verified=true` from google/apple; keep the allow-list only for linking to an
+existing account (the H-3 concern).
+
+Order: G2 + F1 together (removes the password path), then G1 (needed for any mobile
+client), then G3.
+
+## 8. Suggested order (updated)
+
+1. Google + Apple sign-in: fix G2 (+F1), G1, G3; configure providers.
 2. Fix F1 (before enabling any OAuth trusted domains), then F2.
 3. Passkeys.
 4. F3–F5 as cleanup.
