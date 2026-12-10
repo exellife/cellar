@@ -88,6 +88,18 @@ Each item has a checkbox; tick it and add the fixing commit when done.
 
 ---
 
+### [ ] 13. With TLS on, any client can kill the server (SIGPIPE) — VERIFIED, critical when TLS is on
+- **Where:** portico's TLS write path (`ws_tls_write` → `SSL_write` on an `SSL_set_fd`
+  socket BIO, which uses plain `write(2)`); cellar's `src/main.c` never ignores SIGPIPE.
+  Found 2026-12-11, after the rest of this review.
+- **When:** `CEL_TLS_CERT` + `CEL_TLS_KEY` set (cellar serving HTTPS/WSS itself).
+- **Attack:** none needed: a client that disconnects while the server is writing makes
+  `write` raise SIGPIPE and the process exits (status 141). Reproduced: 16 HTTPS
+  connections with `oha` for 3 s, cellar dead.
+- **Fix:** `signal(SIGPIPE, SIG_IGN);` at the start of `main` now; the library fix
+  (a `MSG_NOSIGNAL` BIO) is tracked in portico `docs/bug-tls-sigpipe.md`.
+- **Mitigation until fixed:** terminate TLS in a proxy in front of cellar.
+
 ## P1: next
 
 ### [ ] 7. `authorize()` hook skipped on embeds, sync pull, realtime subscribe — CONFIRMED, medium
