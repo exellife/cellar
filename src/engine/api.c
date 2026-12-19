@@ -1052,6 +1052,21 @@ cel_api_result_t cel_api_sync_pull(const cel_identity_t *who, const cJSON *req) 
     long long trunc_min  = -1;      /* min returned-max among TRUNCATED tables */
     bool any_trunc = false;
 
+    /* ONE snapshot for the whole pull (review 2026-12 #6). With a connection per
+     * table, a write to A then a later one to B could both commit between the two
+     * reads: B's higher rev advances the cursor past A's change, which is then
+     * never pulled. Writes are serialized per app and stamp rev inside their txn,
+     * so within one read transaction every rev <= the max seen is visible. */
+    app_db_t *papp = app_db_current();
+    sqlite3 *pc = papp ? app_db_conn_acquire(papp) : NULL;
+    if (!pc) { cJSON_Delete(changes); return result_error(500, "database unavailable"); }
+    if (sqlite3_exec(pc, "BEGIN", NULL, NULL, NULL) != SQLITE_OK) {
+        app_db_conn_release(papp, pc);
+        cJSON_Delete(changes); return result_error(500, "database unavailable");
+    }
+#define PULL_FAIL(code, msg) do { sqlite3_exec(pc, "ROLLBACK", NULL, NULL, NULL); \
+        app_db_conn_release(papp, pc); cJSON_Delete(changes); return result_error((code), (msg)); } while (0)
+
     for (int i = 0; i < cat->ntables; i++) {
         const cel_table_t *t = &cat->tables[i];
         if (!t->syncable) continue;
@@ -1059,20 +1074,17 @@ cel_api_result_t cel_api_sync_pull(const cel_identity_t *who, const cJSON *req) 
         if (!cel_policy_allows(t->name, CEL_ACT_LIST, who->role)) continue;
 
         cel_scope_t scope;
-        if (make_scope(t, CEL_ACT_LIST, who, &scope) != 0) {
-            cJSON_Delete(changes); return result_error(500, "policy misconfiguration");
-        }
+        if (make_scope(t, CEL_ACT_LIST, who, &scope) != 0) PULL_FAIL(500, "policy misconfiguration");
         sync_scope_keep_owner(&scope);
 
         char err[256] = {0};
         cel_query_t q;
-        if (cel_build_pull(t, &scope, since, limit, &q, err, sizeof err) != 0) {
-            cJSON_Delete(changes); return result_error(500, err[0] ? err : "build failed");
-        }
+        if (cel_build_pull(t, &scope, since, limit, &q, err, sizeof err) != 0)
+            PULL_FAIL(500, err[0] ? err : "build failed");
         int http = 200; char emsg[256] = {0};
-        cJSON *rows = run_rows(&q, t, 0, &http, emsg, sizeof emsg);
+        cJSON *rows = run_rows_on(pc, &q, t, &http, emsg, sizeof emsg);
         cel_query_free(&q);
-        if (!rows) { cJSON_Delete(changes); return result_error(http, emsg[0] ? emsg : "query failed"); }
+        if (!rows) PULL_FAIL(http, emsg[0] ? emsg : "query failed");
 
         int n = cJSON_GetArraySize(rows);
         if (n == 0) { cJSON_Delete(rows); continue; }   /* no changes for this table */
@@ -1087,6 +1099,9 @@ cel_api_result_t cel_api_sync_pull(const cel_identity_t *who, const cJSON *req) 
         }
         cJSON_AddItemToObject(changes, t->name, rows);
     }
+#undef PULL_FAIL
+    sqlite3_exec(pc, "COMMIT", NULL, NULL, NULL);   /* read-only: just ends the snapshot */
+    app_db_conn_release(papp, pc);
 
     /* Cursor safety: advance only to a rev for which EVERY table is complete. If
      * nothing was truncated that's the global max; otherwise it's the smallest

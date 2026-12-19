@@ -645,6 +645,11 @@ if(CELLAR_BUILD_TESTS)
         # buckets on the auth limiter, in direct and CEL_TRUST_PROXY modes.
         add_test(NAME ws_login_ratelimit
             COMMAND bash ${CMAKE_SOURCE_DIR}/tests/ws_login_ratelimit_test.sh $<TARGET_FILE:cellar>)
+        # /sync/pull on one snapshot (review 2026-12 #6): incremental pulls racing a
+        # writer alternating two syncable tables must never skip a row.
+        add_test(NAME sync_pull_snapshot
+            COMMAND ${PYTHON3} ${CMAKE_SOURCE_DIR}/tests/run_with_server.py
+                    $<TARGET_FILE:cellar> ${CMAKE_SOURCE_DIR}/tests/sync_pull_snapshot_test.py)
         # WS keepalive: portico pings idle sockets + reaps silent peers, while
         # PONGing peers survive (CEL_WS_PING_INTERVAL=1 / CEL_WS_PONG_TIMEOUT=2).
         add_test(NAME ws_keepalive
