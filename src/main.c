@@ -210,7 +210,7 @@ static void metrics_gauges(cel_gauges_t *g) {
  *     portico doesn't carry the handshake's X-Real-IP to the WS layer);
  *   - the target account (app host + lowercased email), always: caps guessing
  *     against one account even behind a proxy or from many IPs. */
-static bool ws_login_allowed(int fd, const char *host, const void *payload, size_t len) {
+static bool ws_login_allowed(int fd, const cel_app_t *app, const void *payload, size_t len) {
     if (!g_auth_rl) return true;
     if (!g_trust_proxy) {
         struct sockaddr_storage ss; socklen_t sl = sizeof ss;
@@ -226,9 +226,13 @@ static bool ws_login_allowed(int fd, const char *host, const void *payload, size
     bool ok = true;
     cJSON *req = cJSON_ParseWithLength((const char *)payload, len);
     const cJSON *em = req ? cJSON_GetObjectItemCaseSensitive(req, "email") : NULL;
-    if (cJSON_IsString(em) && em->valuestring[0]) {
+    if (app && cJSON_IsString(em) && em->valuestring[0]) {
+        /* Key on the app the Host RESOLVED to (registry entries live for the process),
+         * not the raw Host: case / ":port" variants (or any Host in single-app mode)
+         * reach the same app and must share its bucket. No app → the login fails
+         * anyway ("unknown app"); the IP key above still applies. */
         char key[512];
-        int n = snprintf(key, sizeof key, "acct:%s|", host ? host : "");
+        int n = snprintf(key, sizeof key, "acct:%p|", (const void *)app);
         for (const char *p = em->valuestring; *p && n < (int)sizeof key - 1; p++)
             key[n++] = (char)tolower((unsigned char)*p);
         key[n < (int)sizeof key ? n : (int)sizeof key - 1] = '\0';
@@ -254,8 +258,13 @@ static int on_binary_message(int fd, const void *data, size_t len, void *user_da
     }
     uint16_t message_id = ntohs(msg->message_id);
 
-    if (msg->opcode == OP_LOGIN &&
-        !ws_login_allowed(fd, (const char *)user_data, msg->payload, payload_len)) {
+    /* Route by the connection's Host (portico delivers it as the WS user_data).
+     * Resolve the app here, on the connection thread, and carry it on the ctx
+     * (callback_data) so the handler — which may run on a DB worker thread — can
+     * bind it. NULL in multi-app mode for an unknown Host (the op then errors). */
+    cel_app_t *app = cel_apps_resolve((const char *)user_data);
+
+    if (msg->opcode == OP_LOGIN && !ws_login_allowed(fd, app, msg->payload, payload_len)) {
         static const char tmr[] = "{\"status\":\"error\",\"message\":\"too many requests\"}";
         cel_send(fd, msg->opcode, CEL_FLAG_ERROR, message_id, tmr, sizeof tmr - 1);
         return 0;
@@ -268,11 +277,6 @@ static int on_binary_message(int fd, const void *data, size_t len, void *user_da
         return -1;
     }
     ctx->user_data = (void *)(intptr_t)fd;
-    /* Route by the connection's Host (portico delivers it as the WS user_data).
-     * Resolve the app here, on the connection thread, and carry it on the ctx
-     * (callback_data) so the handler — which may run on a DB worker thread — can
-     * bind it. NULL in multi-app mode for an unknown Host (the op then errors). */
-    cel_app_t *app = cel_apps_resolve((const char *)user_data);
     opcode_context_set_callback(ctx, async_completion, app);
 
     handler_result_t r = opcode_dispatcher_dispatch(g_dispatcher, ctx);
@@ -647,7 +651,7 @@ static int run_migrate(int argc, char **argv) {
 static int run_argv(char *const argv[]) {
     pid_t pid = fork();
     if (pid < 0) return -1;
-    if (pid == 0) { execvp(argv[0], argv); _exit(127); }
+    if (pid == 0) { signal(SIGPIPE, SIG_DFL); execvp(argv[0], argv); _exit(127); }   /* children get default SIGPIPE */
     int st;
     if (waitpid(pid, &st, 0) < 0) return -1;
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;

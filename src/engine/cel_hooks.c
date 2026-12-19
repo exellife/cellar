@@ -420,7 +420,6 @@ static const char *PRELUDE =
 "  long long  cel_hook_exec (const char*, const cel_val_t*, char*, int);\n"
 "  void       cel_hook_emit (const char*, const char*, const char*, const char*);\n"
 "  long long  cel_hook_enqueue(const char*, const char*, long long, long long);\n"
-"  void       cel_hook_rt_emit(const char*, const char*, const char*);\n"
 "  long long  cel_hook_notify(const char*, const char*, const char*, const char*, const char*);\n"
 "  int        cel_hook_create_user(const char*, const char*, const char*, char*, int, char*, int);\n"
 "  int        cel_hook_set_password(const char*, const char*, char*, int);\n"

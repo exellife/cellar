@@ -12,6 +12,19 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from realtime_filter import connect, ws_send, ws_recv_app, OP_LOGIN
 
 
+def connect_host(host, port, host_hdr):
+    import base64, socket
+    s = socket.create_connection((host, port), timeout=10)
+    key = base64.b64encode(os.urandom(16)).decode()
+    s.sendall((f"GET / HTTP/1.1\r\nHost: {host_hdr}\r\nUpgrade: websocket\r\n"
+               f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+               f"Sec-WebSocket-Version: 13\r\n\r\n").encode())
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        buf += s.recv(4096)
+    return s
+
+
 def main():
     u = urlparse(sys.argv[1]); host, port = u.hostname, u.port
     mode = os.environ.get("WS_RL_MODE", "direct")
@@ -37,6 +50,10 @@ def main():
     else:
         r = login(s, "viewer@cellar.dev", "viewer-pw", 9)
         chk("[proxy] other email still allowed", bool(r.get("token")), str(r))
+        # a different Host spelling reaches the same app: it must share the bucket
+        s3 = connect_host(host, port, "Other.EXAMPLE:9")
+        r = login(s3, "EDITOR@cellar.dev", "wrong-pw", 10)
+        chk("[proxy] Host/case variant shares the account bucket", r.get("message") == "too many requests", str(r))
     print(f"\n{'PASS' if fail == 0 else 'FAIL'}  ({ok} ok, {fail} failed)")
     return 1 if fail else 0
 

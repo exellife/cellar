@@ -32,6 +32,7 @@ struct cel_ratelimit {
     int             limit;    /* burst size */
     double          rate;     /* tokens per second = limit/window */
     long            count;    /* live bucket count (for the sweep bound) */
+    time_t          last_sweep; /* full-table sweeps run at most once a second */
 };
 
 static unsigned bucket_of(const char *k) {
@@ -61,12 +62,16 @@ void cel_ratelimit_destroy(cel_ratelimit_t *rl) {
     free(rl);
 }
 
-/* Drop idle (refilled-to-full) buckets from a chain. Caller holds the lock. */
-static rl_node_t *sweep_chain(cel_ratelimit_t *rl, rl_node_t *n) {
+/* Drop idle buckets from a chain: refill each by the time elapsed since its last
+ * use first (a key seen once and never again would otherwise sit at limit-1
+ * forever and never be swept), then drop those back at capacity — dropping them
+ * loses no state. Caller holds the lock. */
+static rl_node_t *sweep_chain(cel_ratelimit_t *rl, rl_node_t *n, time_t now) {
     rl_node_t *head = NULL, **pp = &head;
     while (n) {
         rl_node_t *nx = n->next;
-        if (n->tokens >= (double)rl->limit) { free(n->key); free(n); rl->count--; }   /* full == idle */
+        double tokens = n->tokens + (double)(now - n->last) * rl->rate;
+        if (tokens >= (double)rl->limit) { free(n->key); free(n); rl->count--; }   /* full == idle */
         else { *pp = n; pp = &n->next; n->next = NULL; }
         n = nx;
     }
@@ -84,8 +89,19 @@ bool cel_ratelimit_allow(cel_ratelimit_t *rl, const char *key) {
     while (n && strcmp(n->key, key) != 0) n = n->next;
 
     if (!n) {                                     /* new key: full bucket */
+        if (rl->count >= MAX_ENTRIES && now != rl->last_sweep) {
+            /* O(entries) under the lock: at most once a second, or a flood of new
+             * keys would turn every call into a full scan. */
+            rl->last_sweep = now;
+            for (int i = 0; i < NBUCKETS; i++) rl->buckets[i] = sweep_chain(rl, rl->buckets[i], now);
+        }
         if (rl->count >= MAX_ENTRIES) {
-            for (int i = 0; i < NBUCKETS; i++) rl->buckets[i] = sweep_chain(rl, rl->buckets[i]);
+            /* Still full: every tracked key was used within its window. Don't grow
+             * past the bound (memory stays capped); let this untracked key through
+             * (fail open, as on OOM) rather than evict a live bucket, which would
+             * hand that key a fresh burst. */
+            pthread_mutex_unlock(&rl->lock);
+            return true;
         }
         n = malloc(sizeof *n);
         if (!n) { pthread_mutex_unlock(&rl->lock); return true; }  /* fail open */
@@ -107,4 +123,12 @@ bool cel_ratelimit_allow(cel_ratelimit_t *rl, const char *key) {
     if (allow) n->tokens -= 1.0;
     pthread_mutex_unlock(&rl->lock);
     return allow;
+}
+
+long cel_ratelimit_size(cel_ratelimit_t *rl) {
+    if (!rl) return 0;
+    pthread_mutex_lock(&rl->lock);
+    long n = rl->count;
+    pthread_mutex_unlock(&rl->lock);
+    return n;
 }

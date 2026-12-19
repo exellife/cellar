@@ -73,6 +73,29 @@ int main(void) {
     chk("long key k2: 3 denied", !cel_ratelimit_allow(lk, k2));
     cel_ratelimit_destroy(lk);
 
+    /* ---- memory stays bounded under a flood of one-shot keys (review follow-up):
+     * keys used once sit at limit-1 and were never swept, so the cap did nothing ---- */
+    {
+        cel_ratelimit_t *fl = cel_ratelimit_create(3, 60);
+        chk("flood: a tracked key is throttled", cel_ratelimit_allow(fl, "victim") &&
+            cel_ratelimit_allow(fl, "victim") && cel_ratelimit_allow(fl, "victim") &&
+            !cel_ratelimit_allow(fl, "victim"));
+        char k[64];
+        for (int i = 0; i < 250000; i++) { snprintf(k, sizeof k, "acct:x|u%d@x", i); cel_ratelimit_allow(fl, k); }
+        long n = cel_ratelimit_size(fl);
+        chk("flood: size capped at 100000", n <= 100000);
+        chk("flood: the throttled key keeps its bucket", !cel_ratelimit_allow(fl, "victim"));
+        cel_ratelimit_destroy(fl);
+
+        /* idle one-shot keys are reclaimed once their window has refilled them */
+        cel_ratelimit_t *sw = cel_ratelimit_create(3, 1);
+        for (int i = 0; i < 100000; i++) { snprintf(k, sizeof k, "k%d", i); cel_ratelimit_allow(sw, k); }
+        sleep(2);
+        cel_ratelimit_allow(sw, "fresh");          /* full -> sweep reclaims the idle ones */
+        chk("idle one-shot keys swept", cel_ratelimit_size(sw) < 1000);
+        cel_ratelimit_destroy(sw);
+    }
+
     printf(failures ? "\nFAILED (%d)\n" : "\nALL PASS\n", failures);
     return failures ? 1 : 0;
 }
