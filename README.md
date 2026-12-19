@@ -1,5 +1,10 @@
 # cellar
 
+> **Frozen to bug fixes (2026-12-19).** cellar is being rewritten in Rust as
+> [cellar-rs](../cellar-rs) (github.com/exellife/cellar-rs). Production keeps running on this
+> engine until the switch-over; new features go to cellar-rs (feature requests:
+> `../cellar-rs/FEEDBACK.md`).
+
 A multi-app backend engine in C. One process hosts many self-contained apps, each
 an isolated **SQLite** bundle — its own data, behavior, front-end, and authorization
 — routed by the Host header. Generates a REST/JSON + realtime API from each app's

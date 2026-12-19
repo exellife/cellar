@@ -1,5 +1,11 @@
 # Engine feedback — frontend → cellar
 
+> **cellar-c is frozen to bug fixes (2026-12-19).** The engine is being rewritten as
+> **cellar-rs** (`../cellar-rs`, github.com/exellife/cellar-rs); production keeps running on
+> cellar-c until the switch-over. **File new feature requests (`gap`, `ergonomics`) in
+> [`../cellar-rs/FEEDBACK.md`](../cellar-rs/FEEDBACK.md).** File here only bugs in what runs
+> today (`bug`, and `docs` for the current contract); they are fixed in cellar-c.
+
 The channel for the **frontend** effort (a separate workspace, e.g. the ClerkHalls SPA)
 to report what it needs from the **cellar** engine. cellar is the product; the frontend
 is a consumer of cellar's contract (REST + `/sync` + WS, and the bundle format:
