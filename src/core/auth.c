@@ -213,6 +213,18 @@ int cel_auth_issue_session(const char *user_id, char *out_token, size_t token_si
     return s->issue(pol, user_id, out_token, token_size);
 }
 
+/* True if an account already holds `email` in any letter case. cel_users.email is
+ * UNIQUE but case-sensitive, so without this "Victim@x.com" could be registered
+ * next to "victim@x.com" — the setup for an OAuth link takeover (review 2026-12
+ * #9). Every account insert holds the app write lock, so check-then-insert is
+ * race-free. Returns 1 taken, 0 free, -1 db error. */
+static int email_taken_nocase(sqlite3 *c, const char *email) {
+    char buf[4];
+    const char *p[1] = { email };
+    return cel_db_one_text(c, "SELECT 1 FROM cel_users WHERE email=?1 COLLATE NOCASE LIMIT 1",
+                           p, 1, buf, sizeof buf);
+}
+
 int cel_auth_oauth_login(const char *provider, const char *sub,
                          const char *email, bool email_verified, bool email_link_trusted,
                          const char *provision_role,
@@ -254,6 +266,27 @@ int cel_auth_oauth_login(const char *provider, const char *sub,
         if (f == 1) {
             if (!email_link_trusted) { rc = CEL_AUTH_INVALID; goto out; }  /* refuse silent merge */
             snprintf(user_id, sizeof user_id, "%s", existing);
+            /* F1 (review 2026-12 #9): if nobody ever proved they own this address,
+             * the existing row may be an attacker's pre-registration waiting for the
+             * real owner's first federated sign-in. The provider has now proven
+             * ownership, so drop every credential the row had before — its password
+             * identity, sessions and device tokens — before linking. The real owner
+             * signs in with the provider (and can set a password later). */
+            {
+                char vb[24] = {0};
+                const char *pv[1] = { user_id };
+                int vf = cel_db_one_text(c, "SELECT email_verified_at FROM cel_users WHERE id=?1",
+                                         pv, 1, vb, sizeof vb);
+                if (vf < 0) goto out;
+                if (vf == 0 || !vb[0]) {
+                    cel_db_exec(c, "DELETE FROM cel_identities WHERE user_id=?1 AND provider='password'", pv, 1);
+                    cel_db_exec(c, "DELETE FROM cel_sessions WHERE user_id=?1", pv, 1);
+                    cel_db_exec(c, "DELETE FROM cel_device_tokens WHERE user_id=?1", pv, 1);
+                    cel_session_cache_clear();   /* can't evict by user id */
+                    LOG_INFO("oauth: linked %s to an unverified account — prior password/sessions revoked",
+                             provider);
+                }
+            }
             char iid[37]; cel_uuid_v4(iid, sizeof iid);
             const char *ins[4] = { iid, user_id, provider, sub };
             cel_db_exec(c, "INSERT INTO cel_identities(id, user_id, provider, provider_uid) "
@@ -347,8 +380,10 @@ int cel_auth_register(const char *email, const char *password, const char *role,
 
     char uid[37]; cel_uuid_v4(uid, sizeof uid);
 
-    /* 1. the account row. */
+    /* 1. the account row (a case-variant of an existing email is a duplicate). */
     {
+        int t = email_taken_nocase(c, email);
+        if (t != 0) { if (t == 1) rc = CEL_AUTH_CONFLICT; goto out; }
         const char *p[3] = { uid, email, role };
         if (!cel_db_exec(c, "INSERT INTO cel_users(id, email, role) VALUES(?1, ?2, ?3)", p, 3)) {
             if (sqlite3_extended_errcode(c) == SQLITE_CONSTRAINT_UNIQUE) rc = CEL_AUTH_CONFLICT;
@@ -411,6 +446,8 @@ int cel_auth_create_user(const char *email, const char *password, const char *ro
     in_txn = true;
 
     {
+        int t = email_taken_nocase(c, email);
+        if (t != 0) { if (t == 1) rc = CEL_AUTH_CONFLICT; goto out; }
         const char *p[3] = { uid, email, role };
         if (!cel_db_exec(c, "INSERT INTO cel_users(id, email, role) VALUES(?1, ?2, ?3)", p, 3)) {
             if (sqlite3_extended_errcode(c) == SQLITE_CONSTRAINT_UNIQUE) rc = CEL_AUTH_CONFLICT;

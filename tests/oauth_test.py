@@ -130,6 +130,28 @@ def main():
         s == 200 and u.get("email") == "fresh@other.local" and u.get("email_verified") is True,
         f"status={s} user={u}")
 
+    # 3g. review 2026-12 #9 / F1: an attacker pre-registers the victim's address
+    #     (trusted domain, never verified), then a case variant of it. The variant is
+    #     refused (one account per address, any case). On the victim's first OAuth
+    #     sign-in the link lands on the pre-registered row, and the attacker's
+    #     password must stop working.
+    victim = "victim-f1@test.local"
+    req("POST", "/auth/register", {"email": victim, "password": "attacker-pw-1"})
+    s, b = req("POST", "/auth/login", {"email": victim, "password": "attacker-pw-1"})
+    chk("attacker pre-registration logs in (precondition)", s == 200 and bool((b or {}).get("token")),
+        f"status={s}")
+    atk_tok = (b or {}).get("token")
+    req("POST", "/auth/register", {"email": victim.upper(), "password": "attacker-pw-2"})
+    s, _ = req("POST", "/auth/login", {"email": victim.upper(), "password": "attacker-pw-2"})
+    chk("case-variant duplicate NOT created (login 401)", s == 401, f"status={s}")
+    s, b = oauth("test", mint("oidc|victim-f1", victim))
+    chk("victim's OAuth sign-in links + verifies", s == 200 and (b or {}).get("user", {}).get("email_verified") is True,
+        f"status={s} body={b}")
+    s, _ = req("POST", "/auth/login", {"email": victim, "password": "attacker-pw-1"})
+    chk("attacker password revoked after link (401)", s == 401, f"status={s}")
+    s, _ = req("GET", "/schema", token=atk_tok)
+    chk("attacker session revoked after link (401)", s == 401, f"status={s}")
+
     # 3c. H-2: federated login honors the SAME MFA gate as password login. Enroll
     #     TOTP on the OAuth-provisioned user, then signing in via OAuth must return
     #     an mfa_required challenge (no session), completed via /auth/mfa/verify.
