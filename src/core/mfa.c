@@ -150,6 +150,76 @@ static bool consume_recovery_code(sqlite3 *c, const char *user_id, const char *c
     return sqlite3_changes(c) == 1;
 }
 
+/* ---- per-user TOTP guard (M-1 lockout + RFC 6238 §5.2 replay) ---------------
+ * Shared by every path that accepts a TOTP code from a user who is already
+ * enrolled: the login second step, and the sensitive account ops behind a bearer
+ * token (disable MFA, regenerate recovery codes; review 2026-12 #4). All run with
+ * the app write lock held on `c`. */
+
+/* True while the user's MFA verification is locked out. */
+static bool mfa_locked(sqlite3 *c, const char *user_id) {
+    char nowbuf[24]; snprintf(nowbuf, sizeof nowbuf, "%ld", cel_now_epoch());
+    const char *p[2] = { user_id, nowbuf };
+    char buf[4];
+    return cel_db_one_text(c, "SELECT 1 FROM cel_mfa WHERE user_id=?1 "
+                              "AND locked_until IS NOT NULL AND locked_until > ?2",
+                           p, 2, buf, sizeof buf) == 1;
+}
+
+/* The matched TOTP step if `code` is valid AND strictly newer than the last step
+ * this user had accepted (single use), else -1. */
+static long long fresh_totp_step(sqlite3 *c, const char *user_id, const char *secret,
+                                 const char *code) {
+    long long step = cel_totp_verify_step(secret, code, TOTP_WINDOW);
+    if (step < 0) return -1;
+    long long last_step = -1;
+    char lbuf[24] = {0};
+    const char *pl[1] = { user_id };
+    if (cel_db_one_text(c, "SELECT last_used_step FROM cel_mfa WHERE user_id=?1",
+                        pl, 1, lbuf, sizeof lbuf) == 1 && lbuf[0])
+        last_step = atoll(lbuf);
+    return step > last_step ? step : -1;
+}
+
+/* Count a failed code against the user; lock once the threshold is hit (and reset
+ * the counter so the lock window is the rate limiter, not the count). The
+ * thresholds are trusted compile constants, inlined: an expression like
+ * `failed_attempts+1` has no column affinity, so a bound text param wouldn't be
+ * coerced to a number for the comparison (it would never match). */
+static void mfa_record_failure(sqlite3 *c, const char *user_id) {
+    char sql[512];
+    snprintf(sql, sizeof sql,
+        "UPDATE cel_mfa SET "
+        "locked_until    = CASE WHEN failed_attempts+1 >= %d THEN %ld ELSE locked_until END, "
+        "failed_attempts = CASE WHEN failed_attempts+1 >= %d THEN 0  ELSE failed_attempts+1 END "
+        "WHERE user_id=?1",
+        MAX_MFA_FAILURES, cel_now_epoch() + MFA_LOCKOUT_SECONDS, MAX_MFA_FAILURES);
+    const char *pu[1] = { user_id };
+    cel_db_exec(c, sql, pu, 1);
+}
+
+/* Success: record the consumed step (if any) and clear the failure state. */
+static void mfa_record_success(sqlite3 *c, const char *user_id, long long step) {
+    if (step >= 0) {
+        char sbuf[24]; snprintf(sbuf, sizeof sbuf, "%lld", step);
+        const char *ps[2] = { sbuf, user_id };
+        cel_db_exec(c, "UPDATE cel_mfa SET last_used_step=?1 WHERE user_id=?2", ps, 2);
+    }
+    const char *pr[1] = { user_id };
+    cel_db_exec(c, "UPDATE cel_mfa SET failed_attempts=0, locked_until=NULL WHERE user_id=?1", pr, 1);
+}
+
+/* Gate for a sensitive op by an enrolled user: refuse while locked; accept only a
+ * fresh (non-replayed) TOTP code; count failures toward the lockout. */
+static int mfa_check_enrolled_code(sqlite3 *c, const char *user_id, const char *secret,
+                                   const char *code) {
+    if (mfa_locked(c, user_id)) return CEL_MFA_INVALID;
+    long long step = fresh_totp_step(c, user_id, secret, code);
+    if (step < 0) { mfa_record_failure(c, user_id); return CEL_MFA_INVALID; }
+    mfa_record_success(c, user_id, step);
+    return CEL_MFA_OK;
+}
+
 int cel_mfa_confirm(const char *user_id, const char *code,
                     char out_codes[][CEL_MFA_RECOVERY_LEN]) {
     if (g_mode == CEL_MFA_MODE_OFF) return CEL_MFA_DISABLED;
@@ -188,7 +258,7 @@ int cel_mfa_disable(const char *user_id, const char *code) {
     int rc;
     char secret[64];
     if ((rc = load_secret(c, user_id, true, secret, sizeof secret)) != CEL_MFA_OK) goto out;
-    if (!cel_totp_verify(secret, code, TOTP_WINDOW)) { rc = CEL_MFA_INVALID; goto out; }
+    if ((rc = mfa_check_enrolled_code(c, user_id, secret, code)) != CEL_MFA_OK) goto out;
 
     {
         const char *p[1] = { user_id };
@@ -216,7 +286,7 @@ int cel_mfa_regenerate_recovery(const char *user_id, const char *code,
     int rc;
     char secret[64];
     if ((rc = load_secret(c, user_id, true, secret, sizeof secret)) != CEL_MFA_OK) goto out;
-    if (!cel_totp_verify(secret, code, TOTP_WINDOW)) { rc = CEL_MFA_INVALID; goto out; }
+    if ((rc = mfa_check_enrolled_code(c, user_id, secret, code)) != CEL_MFA_OK) goto out;
     if (!tx(c, "BEGIN")) { rc = CEL_MFA_DBERR; goto out; }
     rc = gen_recovery_codes(c, user_id, out_codes);
     if (rc == CEL_MFA_OK && tx(c, "COMMIT")) { /* committed */ }
@@ -284,14 +354,7 @@ int cel_mfa_verify_login(const char *challenge, const char *code,
     /* Per-user MFA lockout (M-1): the per-challenge cap is bypassable by minting a
      * fresh challenge on each factor-1 success, so accumulate failures on the user's
      * cel_mfa row and refuse verification while locked. */
-    {
-        char nowbuf[24]; snprintf(nowbuf, sizeof nowbuf, "%ld", cel_now_epoch());
-        const char *p[2] = { user_id, nowbuf };
-        char buf[4];
-        if (cel_db_one_text(c, "SELECT 1 FROM cel_mfa WHERE user_id=?1 "
-                               "AND locked_until IS NOT NULL AND locked_until > ?2",
-                            p, 2, buf, sizeof buf) == 1) { rc = CEL_MFA_INVALID; goto out; }
-    }
+    if (mfa_locked(c, user_id)) { rc = CEL_MFA_INVALID; goto out; }
 
     if (load_secret(c, user_id, true, secret, sizeof secret) != CEL_MFA_OK) { rc = CEL_MFA_INVALID; goto out; }
 
@@ -299,34 +362,12 @@ int cel_mfa_verify_login(const char *challenge, const char *code,
      * A TOTP code stays valid across the ±window (~60-90s), so without remembering
      * the step it consumed it could be replayed against a freshly minted challenge.
      * Reject any step <= the last one this user accepted (RFC 6238 §5.2, audit #5). */
-    long long totp_step = cel_totp_verify_step(secret, code, TOTP_WINDOW);
-    bool totp_ok = false;
-    if (totp_step >= 0) {
-        long long last_step = -1;
-        char lbuf[24] = {0};
-        const char *pl[1] = { user_id };
-        if (cel_db_one_text(c, "SELECT last_used_step FROM cel_mfa WHERE user_id=?1",
-                            pl, 1, lbuf, sizeof lbuf) == 1 && lbuf[0])
-            last_step = atoll(lbuf);
-        totp_ok = totp_step > last_step;   /* strictly newer step → not a replay */
-    }
+    long long totp_step = fresh_totp_step(c, user_id, secret, code);
+    bool totp_ok = totp_step >= 0;
     if (!totp_ok && !consume_recovery_code(c, user_id, code)) {
         const char *p[1] = { h };
         cel_db_exec(c, "UPDATE cel_mfa_challenges SET attempts=attempts+1 WHERE token=?1", p, 1);
-        /* count the failure against the user; lock once the threshold is hit (and
-         * reset the counter so the lock window is the rate limiter, not the count).
-         * The thresholds are trusted compile constants, inlined: an expression like
-         * `failed_attempts+1` has no column affinity, so a bound text param wouldn't
-         * be coerced to a number for the comparison (it would never match). */
-        char sql[512];
-        snprintf(sql, sizeof sql,
-            "UPDATE cel_mfa SET "
-            "locked_until    = CASE WHEN failed_attempts+1 >= %d THEN %ld ELSE locked_until END, "
-            "failed_attempts = CASE WHEN failed_attempts+1 >= %d THEN 0  ELSE failed_attempts+1 END "
-            "WHERE user_id=?1",
-            MAX_MFA_FAILURES, cel_now_epoch() + MFA_LOCKOUT_SECONDS, MAX_MFA_FAILURES);
-        const char *pu[1] = { user_id };
-        cel_db_exec(c, sql, pu, 1);
+        mfa_record_failure(c, user_id);
         rc = CEL_MFA_INVALID; goto out;
     }
 
@@ -334,13 +375,7 @@ int cel_mfa_verify_login(const char *challenge, const char *code,
      * step and is already single-use via its used_at), clear the user's MFA failure
      * state, and burn the challenge. */
     {
-        if (totp_ok) {
-            char sbuf[24]; snprintf(sbuf, sizeof sbuf, "%lld", totp_step);
-            const char *ps[2] = { sbuf, user_id };
-            cel_db_exec(c, "UPDATE cel_mfa SET last_used_step=?1 WHERE user_id=?2", ps, 2);
-        }
-        const char *pr[1] = { user_id };
-        cel_db_exec(c, "UPDATE cel_mfa SET failed_attempts=0, locked_until=NULL WHERE user_id=?1", pr, 1);
+        mfa_record_success(c, user_id, totp_ok ? totp_step : -1);
         const char *p[1] = { h };
         cel_db_exec(c, "DELETE FROM cel_mfa_challenges WHERE token=?1", p, 1);
         success = true;

@@ -124,12 +124,44 @@ int main(void) {
               "MFA locked after repeated failures — a VALID code is rejected (M-1)");
     }
 
-    /* disable requires a valid code; then MFA is no longer required (disable is not
-     * gated by the verify-lockout, so admin/user recovery still works). */
+    /* disable / regenerate share the per-user lockout + replay guard (review
+     * 2026-12 #4): refused while locked, a replayed step is refused, a fresh code
+     * works once the lock is lifted. (Operator recovery is `cellar mfa-reset`.) */
     {
         char c3[16]; code_now(secret, c3, sizeof c3);
-        CHECK(cel_mfa_disable(uid, c3) == CEL_MFA_OK, "disable with TOTP code (works while verify-locked)");
+        CHECK(cel_mfa_disable(uid, c3) == CEL_MFA_INVALID, "disable refused while verify-locked");
+        char rc_codes[CEL_MFA_RECOVERY_N][CEL_MFA_RECOVERY_LEN];
+        CHECK(cel_mfa_regenerate_recovery(uid, c3, rc_codes) == CEL_MFA_INVALID,
+              "regenerate refused while verify-locked");
+
+        /* lift the lock (as if 15 min passed) */
+        sqlite3 *lc = app_db_conn_acquire(app);
+        sqlite3_exec(lc, "UPDATE cel_mfa SET locked_until=NULL, failed_attempts=0", NULL, NULL, NULL);
+        app_db_conn_release(app, lc);
+
+        /* the step login already consumed (verify_login above) is a replay */
+        char used[16]; code_now(secret, used, sizeof used);
+        lc = app_db_conn_acquire(app);
+        sqlite3_exec(lc, "UPDATE cel_mfa SET last_used_step = unixepoch()/30", NULL, NULL, NULL);
+        app_db_conn_release(app, lc);
+        CHECK(cel_mfa_disable(uid, used) == CEL_MFA_INVALID, "disable refuses a replayed step");
+
+        /* next step's code (inside the ±1 window) is fresh */
+        char nxt[16]; cel_totp_code_at(secret, (uint64_t)time(NULL) + 30, nxt, sizeof nxt);
+        CHECK(cel_mfa_disable(uid, nxt) == CEL_MFA_OK, "disable with a fresh TOTP code");
         CHECK(cel_mfa_required_for(uid) == false, "not required after disable");
+    }
+
+    /* failed codes on disable count toward the lockout (no free guessing) */
+    {
+        char s3[64], u3[256], k[16], cc[CEL_MFA_RECOVERY_N][CEL_MFA_RECOVERY_LEN];
+        cel_mfa_enroll(uid, s3, sizeof s3, u3, sizeof u3);
+        code_now(s3, k, sizeof k);
+        cel_mfa_confirm(uid, k, cc);
+        for (int i = 0; i < 10; i++) cel_mfa_disable(uid, "000000");       /* MAX_MFA_FAILURES */
+        char good[16]; cel_totp_code_at(s3, (uint64_t)time(NULL) + 30, good, sizeof good);
+        CHECK(cel_mfa_disable(uid, good) == CEL_MFA_INVALID, "10 wrong disable codes lock it out");
+        CHECK(cel_mfa_reset("m@x.com") == 1, "operator reset still works while locked");
     }
 
     /* admin reset: re-enroll + confirm, then reset by email drops it */

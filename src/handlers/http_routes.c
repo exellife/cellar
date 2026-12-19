@@ -312,6 +312,10 @@ static int route(const portico_request_t *req, portico_response_t *res) {
 
     /* POST /auth/mfa/disable — turn off 2FA (requires a valid current code) */
     if (portico_req_method_is(req, "POST") && portico_req_path_is(req, "/auth/mfa/disable")) {
+        if (!cel_ratelimit_allow(g_auth_rl, portico_req_client_ip(req))) {   /* TOTP guessing (review #4) */
+            cel_metric_inc(CEL_M_RATELIMITED);
+            return send_error(res, 429, "too many requests");
+        }
         cel_identity_t who;
         identity_from_request(req, &who);
         cJSON *body = cJSON_ParseWithLength(req->body, req->body_len);
@@ -323,6 +327,10 @@ static int route(const portico_request_t *req, portico_response_t *res) {
 
     /* POST /auth/mfa/recovery-codes — regenerate one-time recovery codes (Bearer) */
     if (portico_req_method_is(req, "POST") && portico_req_path_is(req, "/auth/mfa/recovery-codes")) {
+        if (!cel_ratelimit_allow(g_auth_rl, portico_req_client_ip(req))) {   /* TOTP guessing (review #4) */
+            cel_metric_inc(CEL_M_RATELIMITED);
+            return send_error(res, 429, "too many requests");
+        }
         cel_identity_t who;
         identity_from_request(req, &who);
         cJSON *body = cJSON_ParseWithLength(req->body, req->body_len);

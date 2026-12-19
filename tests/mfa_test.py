@@ -29,9 +29,9 @@ def login():
     return req("POST", "/auth/login", {"email": USER[0], "password": USER[1]})
 
 
-def totp(secret_b32):
+def totp(secret_b32, offset=0):
     key = base64.b32decode(secret_b32 + "=" * ((8 - len(secret_b32) % 8) % 8))
-    counter = struct.pack(">Q", int(time.time()) // 30)
+    counter = struct.pack(">Q", (int(time.time()) + offset) // 30)
     mac = hmac.new(key, counter, hashlib.sha1).digest()
     off = mac[-1] & 0x0F
     n = ((mac[off] & 0x7F) << 24) | (mac[off + 1] << 16) | (mac[off + 2] << 8) | mac[off + 3]
@@ -107,8 +107,9 @@ def main():
     s, _ = req("POST", "/auth/mfa/verify", {"challenge": ch, "code": codes[1]})
     chk("a second recovery code works", s == 200, f"status={s}")
 
-    # 9. regenerate (needs a current TOTP code) -> new set; old unused codes die
-    s, b = req("POST", "/auth/mfa/recovery-codes", {"code": totp(secret)}, token=vtoken)
+    # 9. regenerate (needs a fresh TOTP code: the current step may already be spent
+    #    on a login, so use the next one, which the ±1 window accepts) -> new set
+    s, b = req("POST", "/auth/mfa/recovery-codes", {"code": totp(secret, 30)}, token=vtoken)
     newcodes = (b or {}).get("recovery_codes") or []
     chk("regenerate -> new codes", s == 200 and len(newcodes) == 10, f"status={s}")
     ch = (login()[1] or {}).get("challenge")
@@ -117,8 +118,11 @@ def main():
     s, _ = req("POST", "/auth/mfa/verify", {"challenge": ch, "code": newcodes[0]})
     chk("a regenerated code works", s == 200, f"status={s}")
 
-    # 10. disable requires a valid current code, then login is single-factor again
-    s, _ = req("POST", "/auth/mfa/disable", {"code": totp(secret)}, token=vtoken)
+    # 10. disable requires a FRESH code: the step regenerate just spent is a replay
+    s, _ = req("POST", "/auth/mfa/disable", {"code": totp(secret, 30)}, token=vtoken)
+    chk("disable with a spent step -> 401", s == 401, f"status={s}")
+    time.sleep(30 - time.time() % 30 + 0.5)        # next step: step+1 is fresh again
+    s, _ = req("POST", "/auth/mfa/disable", {"code": totp(secret, 30)}, token=vtoken)
     chk("disable -> 200", s == 200, f"status={s}")
     s, b = login()
     chk("login after disable -> token", s == 200 and bool((b or {}).get("token")), f"status={s}")
