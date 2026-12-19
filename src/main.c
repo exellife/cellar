@@ -50,6 +50,7 @@
 #include <signal.h>
 
 #define CEL_VERSION "0.1.0"
+#define CEL_POOL_DB_THREADS 4   /* WS opcode DB workers (see CEL_APP_CONNS_PER_APP) */
 #include <unistd.h>
 #include <stdint.h>
 #include <errno.h>
@@ -1189,7 +1190,7 @@ int main(int argc, char **argv) {
         /* POOL_DB thread count is coupled to CEL_APP_CONNS_PER_APP (app_db.h): the
          * pool MUST exceed this, since an /rpc handler holds one conn across its hook
          * while a nested auth primitive acquires a second — see the invariant there. */
-        {POOL_DB,  4, 1000, "db"},
+        {POOL_DB,  CEL_POOL_DB_THREADS, 1000, "db"},
     };
     g_dispatcher = opcode_dispatcher_create(pools, 2);
     if (!g_dispatcher) {
@@ -1207,7 +1208,25 @@ int main(int argc, char **argv) {
     /* WebSocket listener. */
     ws_config_t cfg = {0};
     cfg.port                = (uint16_t)port;
-    cfg.thread_count        = 4;
+    /* Event threads (review 2026-12 #12): HTTP handlers — SQLite, Argon2, Lua hooks —
+     * currently run inline on these, so a slow request stalls its thread's other
+     * connections. More threads spread that; default = cores. Clamped so every
+     * thread can hold two pool connections (see CEL_APP_CONNS_PER_APP). The real fix,
+     * handing HTTP work to a worker pool, needs a deferred-response API in portico. */
+    {
+        long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+        int def = ncpu > 0 ? (int)ncpu : 4;
+        int max_threads = CEL_APP_CONNS_PER_APP / 2 - CEL_POOL_DB_THREADS - 1;
+        if (def > 16) def = 16;
+        int n = env_int("CEL_HTTP_THREADS", def);
+        if (n < 1) n = 1;
+        if (n > max_threads) {
+            LOG_WARN("CEL_HTTP_THREADS=%d exceeds %d (connection pool bound) — clamped", n, max_threads);
+            n = max_threads;
+        }
+        cfg.thread_count = n;
+        LOG_INFO("event threads: %d", n);
+    }
     cfg.max_connections     = 10000;
     cfg.max_message_size    = CEL_MAX_PAYLOAD;
     cfg.small_buffer_count  = 1024;

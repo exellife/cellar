@@ -41,8 +41,13 @@
  * Sizing the pool at 2x the worker count lets every worker hold both conns without
  * contention, so nested acquires never block, let alone deadlock. Bump this if the
  * POOL_DB thread_count grows. */
+/* Not just POOL_DB: HTTP handlers run on portico's event threads (CEL_HTTP_THREADS)
+ * and the job worker also takes connections, so the bound is
+ *   2 x (CEL_HTTP_THREADS + POOL_DB threads + 1 worker) <= CEL_APP_CONNS_PER_APP.
+ * main.c clamps CEL_HTTP_THREADS to keep it. Connections open lazily, so an idle
+ * app pays nothing for the headroom. */
 #ifndef CEL_APP_CONNS_PER_APP
-#define CEL_APP_CONNS_PER_APP 8
+#define CEL_APP_CONNS_PER_APP 64
 #endif
 #ifndef CEL_APP_MAX_OPEN
 #define CEL_APP_MAX_OPEN 1024
