@@ -626,6 +626,10 @@ if(CELLAR_BUILD_TESTS)
         # while normal notes still push (CEL_HOOKS_FILE=tests/hooks_realtime.lua).
         add_test(NAME realtime_filter
             COMMAND bash ${CMAKE_SOURCE_DIR}/tests/realtime_filter_test.sh $<TARGET_FILE:cellar>)
+        # LuaJIT re-entry regression (FEEDBACK): a bulk rpc walking a large args array
+        # and calling cellar.rt_emit per row, with a live subscriber, must not crash.
+        add_test(NAME rt_bulk
+            COMMAND bash ${CMAKE_SOURCE_DIR}/tests/rt_bulk_test.sh $<TARGET_FILE:cellar>)
         # WS keepalive: portico pings idle sockets + reaps silent peers, while
         # PONGing peers survive (CEL_WS_PING_INTERVAL=1 / CEL_WS_PONG_TIMEOUT=2).
         add_test(NAME ws_keepalive

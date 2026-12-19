@@ -43,3 +43,4 @@ DNS_token
 conf
 *.secret
 *.env
+__pycache__/

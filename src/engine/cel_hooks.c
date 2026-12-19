@@ -484,8 +484,21 @@ static const char *PRELUDE =
 "                                     o.run_at or 0, o.repeat_every or 0))\n"
 "end\n"
 "-- Realtime: push a server-created row (e.g. a notification) to live subscribers.\n"
+"-- Goes through a classic lua_CFunction, NOT ffi.C: the publish re-enters this\n"
+"-- lua_State (on_realtime), which is unsafe from an FFI call inside a compiled\n"
+"-- trace (it segfaulted bulk rpcs). Traces never compile through a lua_CFunction.\n"
+"local rt_emit_c = __cel_rt_emit_c\n"
+"__cel_rt_emit_c = nil\n"
 "function cellar.rt_emit(tbl, op, row_json)\n"
-"  C.cel_hook_rt_emit(tostring(tbl), tostring(op), tostring(row_json))\n"
+"  rt_emit_c(tostring(tbl), tostring(op), tostring(row_json))\n"
+"end\n"
+"-- Length of a hook value (args array/object proxy) or a plain table. LuaJIT is\n"
+"-- Lua 5.1: `#` ignores __len on tables, so `#args.items` is always 0 on a proxy.\n"
+"function cellar.len(v)\n"
+"  if type(v) ~= 'table' then return 0 end\n"
+"  local cv = rawget(v, '_cv')\n"
+"  if cv ~= nil and getmetatable(v) == proxy then return tonumber(C.cel_val_len(cv)) end\n"
+"  return #v\n"
 "end\n"
 "-- Off-site notification: cellar.notify(user_id, {title=,body=,url=,data=}) -> bool.\n"
 "-- Enqueues a fan-out job; the engine delivers to the user's channels (email/push).\n"
@@ -640,7 +653,23 @@ static const char *PRELUDE =
 "  return res\n"
 "end\n";
 
+/* cellar.rt_emit's C side. A classic lua_CFunction on purpose: the publish runs
+ * the on_realtime filter on this same lua_State, and LuaJIT does not support
+ * re-entering a state through the C API from an FFI call made by compiled trace
+ * code (the nested call can reallocate the Lua stack under the trace, which then
+ * resumes on a stale pointer: SIGSEGV of the whole process). LuaJIT never compiles
+ * a call to a lua_CFunction, so the re-entry always starts from the interpreter. */
+static int l_rt_emit(lua_State *L) {
+    const char *table = luaL_checkstring(L, 1);
+    const char *op    = luaL_checkstring(L, 2);
+    const char *row   = luaL_checkstring(L, 3);
+    cel_hook_rt_emit(table, op, row);
+    return 0;
+}
+
 int cel_hooks_install(cel_lua_t *L, char *errbuf, size_t errlen) {
+    lua_State *S = (lua_State *)cel_lua_state(L);
+    if (S) { lua_pushcfunction(S, l_rt_emit); lua_setglobal(S, "__cel_rt_emit_c"); }
     return cel_lua_dostring(L, PRELUDE, errbuf, errlen);
 }
 

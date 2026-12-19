@@ -20,7 +20,8 @@
     "boom":           { "roles": ["editor"] },
     "make_user":      { "roles": ["editor"] },
     "reset_pw":       { "roles": ["editor"] },
-    "notify":         { "roles": ["editor"] }
+    "notify":         { "roles": ["editor"] },
+    "bulk":           { "roles": ["admin"] }
   },
 
   "items": {

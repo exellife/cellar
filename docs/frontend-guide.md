@@ -200,6 +200,14 @@ if name == 'reset_password' then
 end
 ```
 
+**Counting a hook value — use `cellar.len(v)`, not `#v`.** `args`, `who` and hook rows
+are lazy proxies over engine-owned JSON. cellar runs LuaJIT (Lua 5.1 semantics), where `#`
+ignores `__len` on tables, so `#args.items` is **always 0**. `cellar.len(args.items)`
+returns the array length (or an object's key count), and falls back to `#` for plain Lua
+tables. Iterating with `for i = 1, cellar.len(args.items) do … end` is safe for any batch
+size. (Before 2026-12, a large batch rpc that called `cellar.rt_emit` per row could crash
+the server under the JIT; that is fixed, and `jit.off()` workarounds can be removed.)
+
 ### Reading data — `GET /api/<table>`
 
 Returns `{ rows: [...], count }`. Query params:
