@@ -44,6 +44,8 @@ cel_api_result_t cel_api_sync_push(const cel_identity_t *who, const cJSON *req);
 /* login is public (no identity required). With TOTP 2FA enabled, a user who has a
  * confirmed enrollment gets 200 + {status:"mfa_required", challenge} instead of a
  * token; the client completes login by POSTing the challenge + code to mfa_verify. */
+/* POST /auth/login-code: redeem a one-time sign-in code for a session. */
+cel_api_result_t cel_api_login_code(const cJSON *req);
 cel_api_result_t cel_api_login(const cJSON *req);
 
 /* TOTP two-factor (PLAN §7e). enroll/confirm/disable act on the authenticated

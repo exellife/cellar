@@ -83,8 +83,12 @@ instead of working around it silently** — engine problems get fixed in the eng
   one release dir. All of these work through the symlink: `public/` updates go live at once,
   hooks and policies need a restart, migrations stay per app, and `export` archives the real
   files. Seeding: a new `on_provision(args, who)` hook runs once as the new admin; raising or
-  returning `false` discards the app. Contract: `docs/provisioning.md`. **Still open:**
-  4 (one-time sign-in code across apps) and 5 (cert hot reload).
+  returning `false` discards the app. Contract: `docs/provisioning.md`.
+- **status (2026-12-19):** ask **4 done**: one-time sign-in codes. `cellar login-code <host> <email>`
+  or `create-app … --login-code` mints a code (single use, stored hashed, bound to the app,
+  5 min by default and 15 at most). The front-end redeems it at `POST /auth/login-code {code}`,
+  using the same responses as `/auth/login`, and MFA still applies. The hand-off is a redirect
+  to `https://<app>/#login_code=<code>`. **Still open:** 5 (cert hot reload).
 
 ---
 

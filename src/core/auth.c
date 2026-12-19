@@ -203,6 +203,84 @@ out:
     return rc;
 }
 
+/* ---- one-time sign-in codes ------------------------------------------------- */
+
+int cel_auth_mint_login_code(const char *email, int ttl_secs, char *out_code, size_t code_size) {
+    if (!email || !*email || !out_code || code_size < 65) return CEL_AUTH_INVALID;
+    if (ttl_secs <= 0) ttl_secs = CEL_LOGIN_CODE_TTL;
+    if (ttl_secs > CEL_LOGIN_CODE_TTL_MAX) ttl_secs = CEL_LOGIN_CODE_TTL_MAX;
+    char code[65], h[65];
+    if (cel_random_token_hex(code, sizeof code, 32) != 0 || cel_token_hash(code, h, sizeof h) != 0)
+        return CEL_AUTH_DBERR;
+
+    app_db_t *app = app_db_current();
+    if (!app) return CEL_AUTH_DBERR;
+    app_db_write_lock(app);
+    sqlite3 *c = app_db_conn_acquire(app);
+    int rc = CEL_AUTH_DBERR;
+    if (!c) goto out;
+    {
+        char uid[37] = {0};
+        const char *p[1] = { email };
+        int f = cel_db_one_text(c, "SELECT id FROM cel_users WHERE email=?1 COLLATE NOCASE AND is_active=1 "
+                                   "LIMIT 1", p, 1, uid, sizeof uid);
+        if (f < 0) goto out;
+        if (f == 0) { rc = CEL_AUTH_INVALID; goto out; }
+        cel_db_exec(c, "DELETE FROM cel_login_codes WHERE expires_at <= unixepoch()", NULL, 0);
+        char exp[24];
+        snprintf(exp, sizeof exp, "%ld", cel_now_epoch() + ttl_secs);
+        const char *ins[3] = { h, uid, exp };
+        if (!cel_db_exec(c, "INSERT INTO cel_login_codes(code_hash, user_id, expires_at) VALUES(?1,?2,?3)",
+                         ins, 3)) goto out;
+        snprintf(out_code, code_size, "%s", code);
+        rc = CEL_AUTH_OK;
+    }
+out:
+    if (c) app_db_conn_release(app, c);
+    app_db_write_unlock(app);
+    return rc;
+}
+
+int cel_auth_redeem_login_code(const char *code, char *out_token, size_t token_size,
+                               char *out_challenge, size_t challenge_size, cel_user_t *out_user) {
+    if (!code || strlen(code) != 64) return CEL_AUTH_INVALID;
+    char h[65];
+    if (cel_token_hash(code, h, sizeof h) != 0) return CEL_AUTH_INVALID;
+
+    app_db_t *app = app_db_current();
+    if (!app) return CEL_AUTH_DBERR;
+    app_db_write_lock(app);
+    sqlite3 *c = app_db_conn_acquire(app);
+    char uid[37] = {0};
+    int f = -1;
+    if (c) {
+        /* single use: the code is deleted by the same statement that reads it, and
+         * only an unexpired code for a still-active account counts */
+        const char *p[1] = { h };
+        f = cel_db_one_text(c,
+            "DELETE FROM cel_login_codes WHERE code_hash=?1 AND expires_at > unixepoch() "
+            "AND user_id IN (SELECT id FROM cel_users WHERE is_active=1) RETURNING user_id",
+            p, 1, uid, sizeof uid);
+        if (f == 0) cel_db_exec(c, "DELETE FROM cel_login_codes WHERE code_hash=?1", p, 1);
+        app_db_conn_release(app, c);
+    }
+    app_db_write_unlock(app);
+    if (f < 0) return CEL_AUTH_DBERR;
+    if (f == 0 || !uid[0]) { cel_metric_inc(CEL_M_LOGIN_FAIL); return CEL_AUTH_INVALID; }
+
+    /* The code replaces the password, not the second factor. */
+    if (cel_mfa_required_for(uid)) {
+        if (!out_challenge || !challenge_size) return CEL_AUTH_INVALID;
+        return cel_mfa_create_challenge(uid, out_challenge, challenge_size) == 0
+                   ? CEL_AUTH_MFA_REQUIRED : CEL_AUTH_DBERR;
+    }
+    int rc = cel_auth_issue_session(uid, out_token, token_size);
+    if (rc != CEL_AUTH_OK) return rc;
+    if (cel_auth_verify(out_token, out_user) != CEL_AUTH_OK) return CEL_AUTH_DBERR;
+    cel_metric_inc(CEL_M_LOGIN_OK);
+    return CEL_AUTH_OK;
+}
+
 /* Mint a session for an already-authenticated user (shared by the password path,
  * MFA verify, and federated login). Delegates to the active per-app session
  * strategy (see session.c); token stored hashed, raw returned. */
@@ -295,6 +373,7 @@ int cel_auth_oauth_login(const char *provider, const char *sub,
                         "DELETE FROM cel_mfa_recovery WHERE user_id=?1",
                         "DELETE FROM cel_mfa WHERE user_id=?1",
                         "DELETE FROM cel_push_subscriptions WHERE user_id=?1",
+                        "DELETE FROM cel_login_codes WHERE user_id=?1",
                     };
                     for (size_t k = 0; k < sizeof strip / sizeof *strip; k++)
                         if (!cel_db_exec(c, strip[k], pv, 1)) { tx(c, "ROLLBACK"); goto out; }

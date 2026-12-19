@@ -617,7 +617,7 @@ static char *slurp(const char *path) {
  * stdout; exit 0 ok, 2 usage, 3 bad/reserved host, 4 conflict, 1 other failure. */
 static int run_create_app(int argc, char **argv) {
     const char *usage = "usage: cellar create-app <host> --admin <email> [--template <dir>] [--link] "
-                        "[--seed <file.json|->] [--email-verified] [--any-domain]\n";
+                        "[--seed <file.json|->] [--email-verified] [--any-domain] [--login-code [--login-code-ttl <s>]]\n";
     if (argc < 3 || argv[2][0] == '-') { fputs(usage, stderr); return 2; }
     cel_provision_opts_t o = { .host = argv[2] };
     const char *seed_path = NULL;
@@ -628,6 +628,8 @@ static int run_create_app(int argc, char **argv) {
         else if (!strcmp(argv[i], "--link"))                      o.link = true;
         else if (!strcmp(argv[i], "--email-verified"))            o.email_verified = true;
         else if (!strcmp(argv[i], "--any-domain"))                o.any_domain = true;
+        else if (!strcmp(argv[i], "--login-code"))                o.login_code = true;
+        else if (!strcmp(argv[i], "--login-code-ttl") && i + 1 < argc) { o.login_code = true; o.login_code_ttl = atoi(argv[++i]); }
         else { fprintf(stderr, "create-app: unknown option '%s'\n", argv[i]); fputs(usage, stderr); return 2; }
     }
     if (!o.admin_email) { fputs(usage, stderr); return 2; }
@@ -676,8 +678,47 @@ static int run_create_app(int argc, char **argv) {
     if (rc == CEL_PROV_OK) {
         cJSON_AddBoolToObject(out, "created", res.created);
         if (res.admin_id[0]) cJSON_AddStringToObject(out, "admin_id", res.admin_id);
+        if (res.login_code[0]) {
+            cJSON_AddStringToObject(out, "login_code", res.login_code);
+            cJSON_AddNumberToObject(out, "login_code_expires_in", res.login_code_ttl);
+        }
     } else {
         cJSON_AddStringToObject(out, "message", res.message);
+    }
+    char *line = cJSON_PrintUnformatted(out);
+    if (line) { puts(line); free(line); }
+    cJSON_Delete(out);
+    fflush(stdout);
+    logger_shutdown();
+    return rc;
+}
+
+/* `cellar login-code <host> <email> [--ttl <s>]` — mint a one-time sign-in code for
+ * an active user of <host>, redeemed once at POST /auth/login-code on that app (the
+ * hand-off after sign-up on another app). Prints one JSON line. Exit 0 ok, 2 usage,
+ * 3 bad host, 4 no such app or active user, 1 other failure. */
+static int run_login_code(int argc, char **argv) {
+    if (argc < 4) { fprintf(stderr, "usage: cellar login-code <host> <email> [--ttl <seconds>]\n"); return 2; }
+    int ttl = 0;
+    for (int i = 4; i < argc; i++) {
+        if (!strcmp(argv[i], "--ttl") && i + 1 < argc) ttl = atoi(argv[++i]);
+        else { fprintf(stderr, "login-code: unknown option '%s'\n", argv[i]); return 2; }
+    }
+    const char *lvl = getenv("CEL_LOG_LEVEL");
+    logger_init(lvl ? logger_string_to_level(lvl) : LOG_LEVEL_WARN, NULL, 1);
+    char code[65] = {0}, msg[256] = {0};
+    int rc = cel_crypto_init() != 0 ? CEL_PROV_ERROR
+           : cel_provision_login_code(env_str("CEL_APPS_DIR", ""), argv[2], argv[3], ttl,
+                                      code, sizeof code, msg, sizeof msg);
+    if (ttl <= 0) ttl = CEL_LOGIN_CODE_TTL;
+    if (ttl > CEL_LOGIN_CODE_TTL_MAX) ttl = CEL_LOGIN_CODE_TTL_MAX;
+    cJSON *out = cJSON_CreateObject();
+    cJSON_AddStringToObject(out, "status", rc == CEL_PROV_OK ? "ok" : "error");
+    if (rc == CEL_PROV_OK) {
+        cJSON_AddStringToObject(out, "code", code);
+        cJSON_AddNumberToObject(out, "expires_in", ttl);
+    } else {
+        cJSON_AddStringToObject(out, "message", msg);
     }
     char *line = cJSON_PrintUnformatted(out);
     if (line) { puts(line); free(line); }
@@ -1184,6 +1225,8 @@ int main(int argc, char **argv) {
         return run_send_test_mail(argc, argv);
     if (argc >= 2 && strcmp(argv[1], "provision") == 0)
         return run_provision(argc, argv);
+    if (argc >= 2 && strcmp(argv[1], "login-code") == 0)
+        return run_login_code(argc, argv);
     if (argc >= 2 && strcmp(argv[1], "create-app") == 0)
         return run_create_app(argc, argv);
     if (argc >= 2 && strcmp(argv[1], "migrate") == 0)

@@ -1499,6 +1499,28 @@ cel_api_result_t cel_api_login(const cJSON *req) {
     return session_result(token, &user);
 }
 
+/* POST /auth/login-code {code}: redeem a one-time sign-in code (minted by a trusted
+ * caller, e.g. `cellar create-app --login-code`) for a session — same responses as
+ * /auth/login, including mfa_required when the user has MFA. */
+cel_api_result_t cel_api_login_code(const cJSON *req) {
+    const cJSON *code = cJSON_GetObjectItemCaseSensitive(req, "code");
+    if (!cJSON_IsString(code)) return result_error(400, "code required");
+    char token[129], challenge[129];
+    cel_user_t user;
+    int rc = cel_auth_redeem_login_code(code->valuestring, token, sizeof token,
+                                        challenge, sizeof challenge, &user);
+    if (rc == CEL_AUTH_MFA_REQUIRED) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "status", "mfa_required");
+        cJSON_AddStringToObject(o, "challenge", challenge);
+        cel_api_result_t r = { o, 200 };
+        return r;
+    }
+    if (rc == CEL_AUTH_INVALID) return result_error(401, "invalid or expired code");
+    if (rc != CEL_AUTH_OK)      return result_error(500, "server error");
+    return session_result(token, &user);
+}
+
 /* Shared {status, token, user} body for a completed login (password path or the
  * MFA second step). */
 static cel_api_result_t session_result(const char *token, const cel_user_t *user) {

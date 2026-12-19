@@ -128,7 +128,7 @@ static const char *AUTH_SCHEMA =
 /* Bump this when the cel_* infra schema changes, and add the matching ALTER step
  * in cel_auth_schema_apply below. Tracked per app via SQLite's PRAGMA
  * user_version, so a newer cellar can evolve an existing app's bundle in place. */
-#define CEL_AUTH_SCHEMA_VERSION 7
+#define CEL_AUTH_SCHEMA_VERSION 8
 
 /* v1 -> v2: per-user MFA-verify lockout (M-1). A fresh db gets these via the base
  * AUTH_SCHEMA above; only a db already at v1 needs the ALTERs. */
@@ -200,6 +200,18 @@ static const char *AUTH_SCHEMA_V6 =
  * schema, so the ALTER is applied conditionally (add only if absent) rather than
  * gated to one exact version — see maybe_add_last_used_step. NULL = "none yet". */
 
+/* v8: one-time sign-in codes (a trusted caller — `cellar login-code`, create-app
+ * --login-code — mints one for a user; POST /auth/login-code redeems it once).
+ * Stored as sha256(code); deleted on use. */
+static const char *AUTH_SCHEMA_V8 =
+    "CREATE TABLE IF NOT EXISTS cel_login_codes ("
+    "  code_hash  TEXT PRIMARY KEY,"
+    "  user_id    TEXT NOT NULL REFERENCES cel_users(id) ON DELETE CASCADE,"
+    "  expires_at INTEGER NOT NULL,"
+    "  created_at INTEGER NOT NULL DEFAULT (unixepoch())"
+    ");"
+    "CREATE INDEX IF NOT EXISTS idx_cel_login_codes_user ON cel_login_codes(user_id);";
+
 static long user_version(struct sqlite3 *db) {
     sqlite3_stmt *st = NULL;
     long v = 0;
@@ -265,6 +277,9 @@ int cel_auth_schema_apply(struct sqlite3 *db) {
          * for every pre-v7 db, so it's safe whether or not the base schema already
          * created the column. */
         if (v < 7 && (rc = maybe_add_last_used_step(db)) != 0) break;
+
+        /* v < 8 adds cel_login_codes (IF NOT EXISTS: fresh and old dbs alike). */
+        if (v < 8 && (rc = exec_or_log(db, AUTH_SCHEMA_V8)) != 0) break;
 
         char stamp[48];
         snprintf(stamp, sizeof stamp, "PRAGMA user_version = %d", CEL_AUTH_SCHEMA_VERSION);

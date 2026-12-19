@@ -32,6 +32,8 @@ typedef struct {
     const char *domain;          /* CEL_PROVISION_DOMAIN: host must be <label>.<domain> */
     bool        any_domain;      /* no domain: accept any valid host (explicit opt-out) */
     const char *reserved_extra;  /* CEL_PROVISION_RESERVED: extra reserved labels (CSV) */
+    bool        login_code;      /* also mint a one-time sign-in code for the owner */
+    int         login_code_ttl;  /* seconds (<= 0: default) */
 } cel_provision_opts_t;
 
 enum {
@@ -44,6 +46,8 @@ enum {
 typedef struct {
     bool created;              /* false: it already existed (idempotent re-run) */
     char admin_id[37];         /* set when created */
+    char login_code[65];       /* set with opts.login_code */
+    int  login_code_ttl;       /* its lifetime in seconds */
     char message[256];         /* the reason, on failure */
 } cel_provision_result_t;
 
@@ -56,5 +60,11 @@ int cel_provision_check_host(const char *host, const char *domain, const char *r
 
 /* Run the whole pipeline. Returns a CEL_PROV_* code; *out has details. */
 int cel_provision_create(const cel_provision_opts_t *o, cel_provision_result_t *out);
+
+/* Mint a one-time sign-in code for `email` in the existing app `host` (opens its
+ * data.db directly; works while the server runs). Returns CEL_PROV_OK, BAD_HOST,
+ * CEL_PROV_CONFLICT when there's no such app or active user, or ERROR. */
+int cel_provision_login_code(const char *apps_dir, const char *host, const char *email, int ttl,
+                             char *out_code, size_t n, char *msg, size_t msglen);
 
 #endif /* CEL_PROVISION_H */

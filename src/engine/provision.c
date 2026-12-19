@@ -232,6 +232,42 @@ static cJSON *read_marker(const char *path) {
     return cJSON_Parse(buf);
 }
 
+/* Mint in an open bundle db at `db_path` (caller holds app_db_global_init). */
+static int mint_in(const char *db_path, const char *email, int ttl, char *out, size_t n,
+                   char *msg, size_t ml) {
+    app_db_t *db = app_db_get(db_path);
+    if (!db) { set_msg(msg, ml, "could not open %s", db_path); return CEL_PROV_ERROR; }
+    sqlite3 *c = app_db_conn_acquire(db);
+    if (c) { cel_auth_schema_apply(c); app_db_conn_release(db, c); }   /* pre-v8 bundles */
+    app_db_set_current(db);
+    int rc = cel_auth_mint_login_code(email, ttl, out, n);
+    app_db_set_current(NULL);
+    if (rc == CEL_AUTH_INVALID) { set_msg(msg, ml, "no active user '%s' in this app", email); return CEL_PROV_CONFLICT; }
+    if (rc != CEL_AUTH_OK)      { set_msg(msg, ml, "could not mint a sign-in code%s", NULL); return CEL_PROV_ERROR; }
+    return CEL_PROV_OK;
+}
+
+int cel_provision_login_code(const char *apps_dir, const char *host, const char *email, int ttl,
+                             char *out_code, size_t n, char *msg, size_t msglen) {
+    if (!apps_dir || !*apps_dir) { set_msg(msg, msglen, "CEL_APPS_DIR is required%s", NULL); return CEL_PROV_ERROR; }
+    char h[256];
+    if (cel_apps_norm_host(host, h, sizeof h) != 0 || strcmp(h, host) != 0) {
+        set_msg(msg, msglen, "invalid host '%s'", host);
+        return CEL_PROV_BAD_HOST;
+    }
+    char db_path[PATH_MAX];
+    snprintf(db_path, sizeof db_path, "%s/%s/data.db", apps_dir, host);
+    struct stat st;
+    if (lstat(db_path, &st) != 0 || !S_ISREG(st.st_mode)) {
+        set_msg(msg, msglen, "no app '%s'", host);
+        return CEL_PROV_CONFLICT;
+    }
+    app_db_global_init();
+    int rc = mint_in(db_path, email, ttl, out_code, n, msg, msglen);
+    app_db_global_shutdown();
+    return rc;
+}
+
 /* ---- the pipeline ------------------------------------------------------------ */
 
 /* Build everything inside `stage_parent/host`. Returns 0 or -1 + msg. */
@@ -260,6 +296,10 @@ static int build(const cel_provision_opts_t *o, const cJSON *seed, const char *s
                                     o->email_verified, out->admin_id, sizeof out->admin_id);
     app_db_set_current(NULL);
     if (src != 0) { set_msg(msg, ml, "could not create the admin '%s'", o->admin_email); return -1; }
+    if (o->login_code) {
+        if (mint_in(db_path, o->admin_email, o->login_code_ttl, out->login_code,
+                    sizeof out->login_code, msg, ml) != CEL_PROV_OK) return -1;
+    }
 
     /* Open it exactly as the server would (catalog, policy, hooks): a bundle the
      * server would refuse (e.g. a policies.json that won't load) fails here. */
@@ -304,6 +344,10 @@ static int build(const cel_provision_opts_t *o, const cJSON *seed, const char *s
 
 int cel_provision_create(const cel_provision_opts_t *o, cel_provision_result_t *out) {
     memset(out, 0, sizeof *out);
+    if (o && o->login_code) {
+        int t = o->login_code_ttl <= 0 ? CEL_LOGIN_CODE_TTL : o->login_code_ttl;
+        out->login_code_ttl = t > CEL_LOGIN_CODE_TTL_MAX ? CEL_LOGIN_CODE_TTL_MAX : t;
+    }
     char *msg = out->message; size_t ml = sizeof out->message;
     if (!o || !o->apps_dir || !*o->apps_dir) { set_msg(msg, ml, "CEL_APPS_DIR is required%s", NULL); return CEL_PROV_ERROR; }
     if (!o->admin_email || !strchr(o->admin_email, '@')) { set_msg(msg, ml, "an admin email is required%s", NULL); return CEL_PROV_ERROR; }
@@ -356,6 +400,14 @@ int cel_provision_create(const cel_provision_opts_t *o, cel_provision_result_t *
             out->created = false;
             if (cJSON_IsString(mi)) snprintf(out->admin_id, sizeof out->admin_id, "%s", mi->valuestring);
             rc = CEL_PROV_OK;
+            if (o->login_code) {   /* a retry that lost the first answer needs a new code */
+                char db_path[PATH_MAX];
+                snprintf(db_path, sizeof db_path, "%s/data.db", final);
+                app_db_global_init();
+                rc = mint_in(db_path, o->admin_email, o->login_code_ttl, out->login_code,
+                             sizeof out->login_code, msg, ml);
+                app_db_global_shutdown();
+            }
         }
         cJSON_Delete(m);
         goto done;

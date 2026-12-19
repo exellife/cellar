@@ -355,6 +355,19 @@ static int route(const portico_request_t *req, portico_response_t *res) {
 
     /* POST /auth/oauth — federated sign-in: verify a provider ID token, find/link
      * the identity, issue a session (public; throttled like login). */
+    /* POST /auth/login-code — redeem a one-time sign-in code (provisioning hand-off) */
+    if (portico_req_method_is(req, "POST") && portico_req_path_is(req, "/auth/login-code")) {
+        if (!cel_ratelimit_allow(g_auth_rl, portico_req_client_ip(req))) {
+            cel_metric_inc(CEL_M_RATELIMITED);
+            return send_error(res, 429, "too many requests");
+        }
+        cJSON *body = cJSON_ParseWithLength(req->body, req->body_len);
+        if (!body) return send_error(res, 400, "invalid JSON");
+        int st = send_api(res, cel_api_login_code(body));
+        cJSON_Delete(body);
+        return st;
+    }
+
     /* POST /auth/oauth/nonce — a single-use, per-app nonce for an OAuth sign-in */
     if (portico_req_method_is(req, "POST") && portico_req_path_is(req, "/auth/oauth/nonce")) {
         if (!cel_ratelimit_allow(g_auth_rl, portico_req_client_ip(req))) {

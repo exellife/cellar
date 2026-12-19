@@ -169,6 +169,25 @@ int main(void) {
         CHECK(cel_mfa_reset("m@x.com") == 1, "operator reset still works");
     }
 
+    /* a one-time sign-in code stands in for the password only: an MFA user still
+     * gets a challenge, and the code is spent */
+    {
+        char s4[64], u4[256], k[16], cc[CEL_MFA_RECOVERY_N][CEL_MFA_RECOVERY_LEN];
+        cel_mfa_enroll(uid, s4, sizeof s4, u4, sizeof u4);
+        code_now(s4, k, sizeof k);
+        cel_mfa_confirm(uid, k, cc);
+        char lc[65], tok[129], chal[129]; cel_user_t u;
+        CHECK(cel_auth_mint_login_code("M@X.COM", 0, lc, sizeof lc) == CEL_AUTH_OK, "mint a login code");
+        CHECK(cel_auth_redeem_login_code(lc, tok, sizeof tok, chal, sizeof chal, &u) == CEL_AUTH_MFA_REQUIRED,
+              "login code for an MFA user -> challenge, not a session");
+        CHECK(cel_auth_redeem_login_code(lc, tok, sizeof tok, chal, sizeof chal, &u) == CEL_AUTH_INVALID,
+              "...and the code is spent");
+        CHECK(cel_mfa_reset("m@x.com") == 1, "reset after the login-code check");
+        CHECK(cel_auth_mint_login_code("m@x.com", 0, lc, sizeof lc) == CEL_AUTH_OK &&
+              cel_auth_redeem_login_code(lc, tok, sizeof tok, chal, sizeof chal, &u) == CEL_AUTH_OK &&
+              !strcmp(u.email, "m@x.com"), "without MFA a login code gives a session");
+    }
+
     /* admin reset: re-enroll + confirm, then reset by email drops it */
     {
         char s2[64], u2[256], code2[16], cc[CEL_MFA_RECOVERY_N][CEL_MFA_RECOVERY_LEN];

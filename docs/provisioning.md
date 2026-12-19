@@ -33,8 +33,8 @@ CEL_ADMIN_PASSWORD="$OWNER_PW" \
    - the owner (`--admin`) as role `admin`. Their password comes from
      `CEL_ADMIN_PASSWORD`, never from argv, where `ps` would show it. Without one
      the account has no password and the owner claims it another way (OAuth, a
-     password reset). `--email-verified` marks the address verified when the
-     provisioner already proved it at sign-up;
+     password reset, or a one-time sign-in code, see below). `--email-verified`
+     marks the address verified when the provisioner already proved it at sign-up;
    - opens the app exactly as the server would. A `policies.json` that won't
      load fails here, not later in production;
    - runs the bundle's **`on_provision(args, who)`** hook once (see below).
@@ -133,7 +133,35 @@ with the seed on stdin, and records the JSON result back. Exit 0 is safe to
 retry; on 1 fix the input and retry; on 3 or 4 ask the user for another name. Keep the
 daemon's environment (`CEL_ADMIN_PASSWORD`, the seed) out of logs.
 
-**Not yet:** signing the person in to the new app (they sign up on the platform app,
-but users are per app). Until a one-time sign-in code exists, use
-`CEL_ADMIN_PASSWORD` with the password they chose, or a password-reset email.
-TLS is one static cert: use a wildcard cert for `*.<domain>`.
+## Signing the owner in: one-time sign-in codes
+
+Users are per app, so the person who signed up on the platform app has no session in
+the new one. Hand them over with a code:
+
+```sh
+cellar create-app acme.example.com --admin owner@acme.test … --login-code
+# → {…, "login_code":"<64 hex>", "login_code_expires_in":300}
+cellar login-code acme.example.com owner@acme.test [--ttl 600]   # any time later
+# → {"status":"ok","code":"<64 hex>","expires_in":600}
+```
+
+The platform app then redirects the person to `https://acme.example.com/#login_code=<code>`.
+The code goes in the fragment so it never reaches a server log or a `Referer` header.
+The new app's front-end posts it to `POST /auth/login-code {code}` and gets a session
+(see [`frontend-guide.md`](frontend-guide.md)). The owner can then sign in without a
+password, so `CEL_ADMIN_PASSWORD` becomes optional.
+
+- **Single use**, 5 min by default (`--ttl`, `--login-code-ttl`), 15 min at most.
+  Stored hashed in the app's own `data.db`.
+- **Bound to its app**: a code from app A is unknown on app B.
+- **Only for an active user**. Minting refuses an unknown or deactivated account
+  (exit 4), and a deactivated account can't redeem.
+- **Doesn't skip MFA**: a user with TOTP gets `mfa_required` and finishes at
+  `/auth/mfa/verify`.
+- A same-owner `create-app` re-run with `--login-code` mints a fresh code, so a
+  provisioner that lost the first answer can retry.
+- Treat the code like a password until it's used: don't log the JSON line.
+- `cellar login-code` exits 0 ok, 2 usage, 3 bad host, 4 no such app or active user,
+  1 other failure.
+
+**Not yet:** TLS is one static cert, so use a wildcard cert for `*.<domain>`.

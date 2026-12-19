@@ -69,6 +69,20 @@ int cel_auth_oauth_login(const char *provider, const char *sub,
                          char *out_token, size_t token_size,
                          char *out_challenge, size_t challenge_size, cel_user_t *out_user);
 
+/* One-time sign-in codes: the hand-off from a trusted caller (the provisioner, an
+ * operator) to a person, e.g. after sign-up on a platform app, into their new app.
+ * Mint for an active user of the CURRENT app (by email): a 64-hex code, valid
+ * `ttl_secs` (<= 0: default; capped), single use; out_code >= 65. Returns
+ * CEL_AUTH_OK / INVALID (no such active user) / DBERR. */
+#define CEL_LOGIN_CODE_TTL      300
+#define CEL_LOGIN_CODE_TTL_MAX  900
+int cel_auth_mint_login_code(const char *email, int ttl_secs, char *out_code, size_t code_size);
+/* Redeem a code once: a session (out_token >= 65, out_user), or MFA_REQUIRED with a
+ * challenge when the user has MFA (the code stands in for the password only).
+ * INVALID for an unknown, used or expired code, or a deactivated account. */
+int cel_auth_redeem_login_code(const char *code, char *out_token, size_t token_size,
+                               char *out_challenge, size_t challenge_size, cel_user_t *out_user);
+
 /* Self-service registration: create a user with `role`, then create a session
  * (auto-login) and return its opaque token + the user. Returns CEL_AUTH_CONFLICT
  * if the email is already taken. `out_token` must be >= 65 bytes. The caller is

@@ -167,4 +167,32 @@ set +e; OUT="$(CEL_ADMIN_PASSWORD=pw-three ca shop3.example.test --admin owner@s
 chk "create shop3 while serving -> exit 0" "$RC" "0"
 chk "shop3 is live at once" "$(curl -s -H 'Host: shop3.example.test' "$U/")" "RELEASE-2"
 
+# --- one-time sign-in codes: the hand-off into the new app (ask 4) ---
+redeem() { curl -s -o "$W/redeem.json" -w '%{http_code}' -H "Host: $1" -X POST -H 'Content-Type: application/json' -d "{\"code\":\"$2\"}" "$U/auth/login-code"; }
+set +e; OUT="$(ca shop5.example.test --admin owner@shop5 --template "$T" --link --login-code)"; RC=$?; set -e
+CODE="$(js login_code "$OUT")"
+chk "create-app --login-code -> exit 0" "$RC" "0"
+chk "...returns a 64-hex code" "$(echo -n "$CODE" | grep -cE '^[0-9a-f]{64}$')" "1"
+chk "...valid 300 s" "$(js login_code_expires_in "$OUT")" "300"
+chk "code on another app -> 401" "$(redeem shop1.example.test "$CODE")" "401"
+chk "code on its app -> 200" "$(redeem shop5.example.test "$CODE")" "200"
+STOK="$(python3 -c 'import json;print(json.load(open("'"$W"'/redeem.json"))["token"])')"
+chk "...the session works" "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: shop5.example.test' -H "Authorization: Bearer $STOK" "$U/schema")" "200"
+chk "...as the owner" "$(python3 -c 'import json;print(json.load(open("'"$W"'/redeem.json"))["user"]["email"])')" "owner@shop5"
+chk "code reused -> 401" "$(redeem shop5.example.test "$CODE")" "401"
+chk "garbage code -> 401" "$(redeem shop5.example.test nope)" "401"
+set +e; OUT="$(ca shop5.example.test --admin owner@shop5 --template "$T" --link --login-code)"; RC=$?; set -e
+chk "same-owner re-run --login-code -> fresh code works" "$(redeem shop5.example.test "$(js login_code "$OUT")")" "200"
+OUT="$("$BIN" login-code shop1.example.test OWNER@shop1)"
+chk "cellar login-code (any email case) on a running server -> 200" "$(redeem shop1.example.test "$(js code "$OUT")")" "200"
+chk "--ttl is capped at 900" "$(js expires_in "$("$BIN" login-code shop1.example.test owner@shop1 --ttl 99999)")" "900"
+OUT="$("$BIN" login-code shop1.example.test owner@shop1 --ttl 1)"; sleep 2.1
+chk "expired code -> 401" "$(redeem shop1.example.test "$(js code "$OUT")")" "401"
+set +e; "$BIN" login-code shop1.example.test nobody@x >/dev/null; RC=$?; set -e
+chk "login-code for an unknown user -> exit 4" "$RC" "4"
+set +e; "$BIN" login-code nosuch.example.test owner@shop1 >/dev/null; RC=$?; set -e
+chk "login-code for an unknown app -> exit 4" "$RC" "4"
+set +e; "$BIN" login-code ../etc owner@shop1 >/dev/null; RC=$?; set -e
+chk "login-code with a path host -> exit 3" "$RC" "3"
+
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAILED"; exit 1; }

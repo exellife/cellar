@@ -136,6 +136,16 @@ Also available when the app enables them: `POST /auth/oauth` (OIDC sign-in),
 flow (below), and the `POST /auth/mfa/*` (TOTP) flow. `POST /auth/users` (Bearer,
 **superuser**) creates users out-of-band.
 
+**One-time sign-in code** (the hand-off after sign-up somewhere else, e.g. a platform
+app that just created this app; see [`provisioning.md`](provisioning.md)): the page is
+opened as `https://<app>/#login_code=<code>`. Read the code from `location.hash`, clear
+the hash (`history.replaceState`), then call `POST /auth/login-code {code}`. The
+response matches `/auth/login`: `{status:"ok", token, user}`, or
+`{status:"mfa_required", challenge}` when the user has MFA (finish at
+`/auth/mfa/verify`). Codes are single use and short-lived (5 min by default, 15 max);
+an unknown, used or expired code gives 401 "invalid or expired code". Rate-limited
+like login.
+
 ### Email verification — 6-digit code (soft, non-blocking)
 
 Modern signup: **register auto-logs-in immediately** (you get a session token), and a
