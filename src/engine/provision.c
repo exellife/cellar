@@ -98,6 +98,10 @@ int cel_provision_check_host(const char *host, const char *domain, const char *r
     }
     char label[64];
     snprintf(label, sizeof label, "%.*s", (int)first, host);
+    if (!strncmp(label, "xn--", 4)) {   /* punycode: look-alikes of real names */
+        set_msg(msg, msglen, "'%s': internationalized (xn--) names are not accepted", label);
+        return CEL_PROV_BAD_HOST;
+    }
     bool reserved = in_csv(reserved_extra, label);
     for (int i = 0; !reserved && RESERVED[i]; i++) reserved = !strcmp(RESERVED[i], label);
     if (reserved) { set_msg(msg, msglen, "'%s' is a reserved name", label); return CEL_PROV_BAD_HOST; }
@@ -173,7 +177,11 @@ static int place_code(const cel_provision_opts_t *o, const char *dir, char *msg,
         snprintf(dst, sizeof dst, "%s/%s", dir, CODE[i]);
         struct stat st;
         if (stat(src, &st) != 0) continue;
-        if (o->link ? symlink(src, dst) != 0 : run_cp(src, dst) != 0) {
+        /* a top-level link in the release (hooks.lua -> src/hooks.lua) is resolved:
+         * copying the link itself would leave it dangling in the new bundle */
+        char real[PATH_MAX];
+        if (!realpath(src, real)) { set_msg(msg, ml, "could not resolve template file '%s'", CODE[i]); return -1; }
+        if (o->link ? symlink(real, dst) != 0 : run_cp(real, dst) != 0) {
             set_msg(msg, ml, "could not place template file '%s'", CODE[i]);
             return -1;
         }
@@ -188,19 +196,47 @@ io:
 
 /* ---- control registry ------------------------------------------------------ */
 
-static int ensure_registered(const char *control_db, const char *host) {
+/* Before the rename: make sure the host has a registry row, as 'provisioning' (not
+ * served) when it's new. This also proves the control DB is writable while a
+ * failure can still discard everything. */
+static int registry_reserve(const char *control_db, const char *host) {
     if (!control_db || !*control_db) return 0;
     if (cel_control_open(control_db) != 0) return -1;
-    int rc = cel_control_register(host);
+    int rc = cel_control_register_status(host, "provisioning");
     cel_control_close();
     return rc == 0 ? 0 : -1;
+}
+
+/* After the rename: 'provisioning' -> 'active'. Leaves any other status alone (a
+ * re-run never un-suspends an app). */
+static int registry_activate(const char *control_db, const char *host) {
+    if (!control_db || !*control_db) return 0;
+    if (cel_control_open(control_db) != 0) return -1;
+    int rc = cel_control_register_status(host, "active");   /* a row lost meanwhile: re-add */
+    if (rc == 0) rc = cel_control_transition(host, "provisioning", "active") < 0 ? -1 : 0;
+    cel_control_close();
+    return rc;
+}
+
+/* The marker of a finished bundle: who owns it (the idempotency key) and where its
+ * code came from (export follows a linked public/ only into that release). */
+static cJSON *read_marker(const char *path) {
+    struct stat st;
+    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > 65536) return NULL;
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    char buf[65537];
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    return cJSON_Parse(buf);
 }
 
 /* ---- the pipeline ------------------------------------------------------------ */
 
 /* Build everything inside `stage_parent/host`. Returns 0 or -1 + msg. */
-static int build(const cel_provision_opts_t *o, const char *stage_parent, const char *dir,
-                 cel_provision_result_t *out) {
+static int build(const cel_provision_opts_t *o, const cJSON *seed, const char *stage_parent,
+                 const char *dir, cel_provision_result_t *out) {
     char *msg = out->message; size_t ml = sizeof out->message;
     if (place_code(o, dir, msg, ml) != 0) return -1;
 
@@ -235,33 +271,32 @@ static int build(const cel_provision_opts_t *o, const char *stage_parent, const 
     cel_apps_enter(app);
     cel_lua_t *L = cel_hook_app_state(cel_apps_current_hooks());
     if (L) {
-        cJSON *args = o->seed_json ? cJSON_Parse(o->seed_json) : cJSON_CreateObject();
-        if (!args) { set_msg(msg, ml, "seed is not valid JSON%s", NULL); rc = -1; }
-        else {
-            cJSON *who = cJSON_CreateObject();
-            cJSON_AddBoolToObject(who, "authenticated", 1);
-            cJSON_AddStringToObject(who, "user_id", out->admin_id);
-            cJSON_AddStringToObject(who, "role", "admin");
-            cJSON_AddBoolToObject(who, "provisioning", 1);
-            sqlite3 *hc = app_db_conn_acquire(app->db);
-            cel_hooks_set_db(hc);
-            char err[200];
-            if (cel_hooks_on_provision(L, (const cel_val_t *)args, (const cel_val_t *)who,
-                                       err, sizeof err) != 0) {
-                set_msg(msg, ml, "on_provision failed: %s", err);
-                rc = -1;
-            }
-            hc = cel_hooks_get_db();
-            cel_hooks_set_db(NULL);
-            if (hc) app_db_conn_release(app->db, hc);
-            cJSON_Delete(who);
-            cJSON_Delete(args);
+        cJSON *args = seed ? cJSON_Duplicate(seed, 1) : cJSON_CreateObject();
+        cJSON *who = cJSON_CreateObject();
+        cJSON_AddBoolToObject(who, "authenticated", 1);
+        cJSON_AddStringToObject(who, "user_id", out->admin_id);
+        cJSON_AddStringToObject(who, "role", "admin");
+        cJSON_AddBoolToObject(who, "provisioning", 1);
+        sqlite3 *hc = app_db_conn_acquire(app->db);
+        cel_hooks_set_db(hc);
+        char err[200];
+        if (!args || cel_hooks_on_provision(L, (const cel_val_t *)args, (const cel_val_t *)who,
+                                            err, sizeof err) != 0) {
+            set_msg(msg, ml, "on_provision failed: %s", args ? err : "out of memory");
+            rc = -1;
         }
-    } else if (o->seed_json) {
+        hc = cel_hooks_get_db();
+        cel_hooks_set_db(NULL);
+        if (hc) app_db_conn_release(app->db, hc);
+        cJSON_Delete(who);
+        cJSON_Delete(args);
+    } else if (seed) {
         /* a seed with nothing to run it would be silently dropped */
         char hp[PATH_MAX]; snprintf(hp, sizeof hp, "%s/hooks.lua", dir);
         struct stat st;
-        if (stat(hp, &st) == 0) { set_msg(msg, ml, "hooks.lua failed to load (see the log)%s", NULL); rc = -1; }
+        set_msg(msg, ml, stat(hp, &st) == 0 ? "hooks.lua failed to load (see the log)%s"
+                                            : "--seed given but the bundle has no hooks.lua to run on_provision%s", NULL);
+        rc = -1;
     }
     cel_apps_leave();
     return rc;
@@ -272,6 +307,11 @@ int cel_provision_create(const cel_provision_opts_t *o, cel_provision_result_t *
     char *msg = out->message; size_t ml = sizeof out->message;
     if (!o || !o->apps_dir || !*o->apps_dir) { set_msg(msg, ml, "CEL_APPS_DIR is required%s", NULL); return CEL_PROV_ERROR; }
     if (!o->admin_email || !strchr(o->admin_email, '@')) { set_msg(msg, ml, "an admin email is required%s", NULL); return CEL_PROV_ERROR; }
+    if ((!o->domain || !*o->domain) && !o->any_domain) {
+        /* without a domain any valid name passes (paypal.com, a bare apex): opt in */
+        set_msg(msg, ml, "set CEL_PROVISION_DOMAIN (or pass --any-domain)%s", NULL);
+        return CEL_PROV_ERROR;
+    }
     int hrc = cel_provision_check_host(o->host, o->domain, o->reserved_extra, msg, ml);
     if (hrc != CEL_PROV_OK) return hrc;
 
@@ -286,51 +326,72 @@ int cel_provision_create(const cel_provision_opts_t *o, cel_provision_result_t *
     }
 
     int rc = CEL_PROV_ERROR;
+    cJSON *seed = NULL;
     char final[PATH_MAX], marker[PATH_MAX], stage_parent[PATH_MAX] = {0}, stage[PATH_MAX];
+    char stage_root[PATH_MAX];
     snprintf(final, sizeof final, "%s/%s", o->apps_dir, o->host);
     snprintf(marker, sizeof marker, "%s/" MARKER, final);
+    snprintf(stage_root, sizeof stage_root, "%s/.staging", o->apps_dir);
+
+    /* We hold the lock, so nothing under .staging is in use: anything there is a
+     * crashed run's leftover (a full data.db, maybe a password hash). Clear it. */
+    rm_tree(stage_root);
 
     struct stat st;
     if (lstat(final, &st) == 0) {
-        if (S_ISDIR(st.st_mode) && stat(marker, &st) == 0) {
-            /* idempotent re-run: done before; just make sure it's registered */
-            if (ensure_registered(o->control_db, o->host) != 0) { set_msg(msg, ml, "could not register in the control DB%s", NULL); goto done; }
-            out->created = false;
-            rc = CEL_PROV_OK;
-        } else {
+        cJSON *m = S_ISDIR(st.st_mode) ? read_marker(marker) : NULL;
+        const cJSON *me = m ? cJSON_GetObjectItemCaseSensitive(m, "admin_email") : NULL;
+        const cJSON *mi = m ? cJSON_GetObjectItemCaseSensitive(m, "admin_id") : NULL;
+        if (!m) {
             set_msg(msg, ml, "'%s' already exists and was not made by create-app — refusing to touch it", o->host);
             rc = CEL_PROV_CONFLICT;
+        } else if (!cJSON_IsString(me) || strcasecmp(me->valuestring, o->admin_email) != 0) {
+            /* the same name for another owner is a taken name, not a retry */
+            set_msg(msg, ml, "'%s' is taken (it belongs to another owner)", o->host);
+            rc = CEL_PROV_CONFLICT;
+        } else if (registry_activate(o->control_db, o->host) != 0) {
+            /* idempotent re-run (also finishes a run that stopped before activating) */
+            set_msg(msg, ml, "could not register in the control DB — re-run to retry%s", NULL);
+        } else {
+            out->created = false;
+            if (cJSON_IsString(mi)) snprintf(out->admin_id, sizeof out->admin_id, "%s", mi->valuestring);
+            rc = CEL_PROV_OK;
         }
+        cJSON_Delete(m);
         goto done;
     }
 
-    /* Staging: <apps_dir>/.staging/<pid>-<time>/<host>. A leading '.' is never a
-     * routable host, and the same filesystem makes the final rename atomic. */
-    char stage_root[PATH_MAX];
-    snprintf(stage_root, sizeof stage_root, "%s/.staging", o->apps_dir);
-    mkdir(stage_root, 0700);
-    snprintf(stage_parent, sizeof stage_parent, "%s/%d-%lld", stage_root, (int)getpid(), (long long)time(NULL));
-    rm_tree(stage_parent);   /* a leftover from a crashed run with a recycled pid */
+    /* the seed is checked before any work, whatever the bundle turns out to hold */
+    if (o->seed_json && !(seed = cJSON_Parse(o->seed_json))) {
+        set_msg(msg, ml, "the seed is not valid JSON%s", NULL);
+        goto done;
+    }
+
+    /* Staging: <apps_dir>/.staging/<pid>/<host>. A leading '.' is never a routable
+     * host, and the same filesystem makes the final rename atomic. */
+    snprintf(stage_parent, sizeof stage_parent, "%s/%d", stage_root, (int)getpid());
     snprintf(stage, sizeof stage, "%s/%s", stage_parent, o->host);
-    if (mkdir(stage_parent, 0700) != 0 || mkdir(stage, 0755) != 0) {
+    if (mkdir(stage_root, 0700) != 0 || mkdir(stage_parent, 0700) != 0 || mkdir(stage, 0755) != 0) {
         set_msg(msg, ml, "could not create the staging dir: %s", strerror(errno));
         goto done;
     }
 
     app_db_global_init();
-    int brc = build(o, stage_parent, stage, out);
+    int brc = build(o, seed, stage_parent, stage, out);
     cel_apps_shutdown();          /* closes the app's db handles + hook states */
     cel_hook_state_thread_cleanup();
     app_db_global_shutdown();
     if (brc != 0) goto done;
 
-    char mk[PATH_MAX];
+    char mk[PATH_MAX], troot[PATH_MAX];
     snprintf(mk, sizeof mk, "%s/" MARKER, stage);
     cJSON *m = cJSON_CreateObject();
     cJSON_AddStringToObject(m, "host", o->host);
+    cJSON_AddStringToObject(m, "admin_email", o->admin_email);
+    cJSON_AddStringToObject(m, "admin_id", out->admin_id);
     cJSON_AddNumberToObject(m, "created_at", (double)time(NULL));
-    if (o->template_dir) cJSON_AddStringToObject(m, "template", o->template_dir);
-    else                 cJSON_AddNullToObject(m, "template");
+    if (o->template_dir && realpath(o->template_dir, troot)) cJSON_AddStringToObject(m, "template", troot);
+    else                                                     cJSON_AddNullToObject(m, "template");
     cJSON_AddBoolToObject(m, "linked", o->link);
     char *body = cJSON_Print(m);
     cJSON_Delete(m);
@@ -338,13 +399,27 @@ int cel_provision_create(const cel_provision_opts_t *o, cel_provision_result_t *
     free(body);
     if (wrc != 0) { set_msg(msg, ml, "could not write the marker%s", NULL); goto done; }
 
-    if (rename(stage, final) != 0) {
-        set_msg(msg, ml, "could not move the app into place: %s", strerror(errno));
+    /* Reserve the registry row (not served yet) BEFORE the rename: a control DB we
+     * can't write fails here, while everything can still be discarded. */
+    if (registry_reserve(o->control_db, o->host) != 0) {
+        set_msg(msg, ml, "could not write the control DB%s", NULL);
         goto done;
     }
-    /* Registered LAST: with a control DB, routing serves it only from here on. */
-    if (ensure_registered(o->control_db, o->host) != 0) {
-        set_msg(msg, ml, "created, but could not register in the control DB — re-run to retry%s", NULL);
+    /* NOREPLACE: rename(2) would silently replace an EMPTY dir someone just made
+     * (e.g. a concurrent `cellar import` between mkdir and extract). */
+    if (renameat2(AT_FDCWD, stage, AT_FDCWD, final, RENAME_NOREPLACE) != 0) {
+        if (errno == EEXIST) {
+            set_msg(msg, ml, "'%s' appeared while provisioning — refusing to touch it", o->host);
+            rc = CEL_PROV_CONFLICT;
+        } else {
+            set_msg(msg, ml, "could not move the app into place: %s", strerror(errno));
+        }
+        goto done;
+    }
+    /* Served only from here on (with a control DB). If this fails the app is on
+     * disk but not served; a re-run with the same owner finishes it. */
+    if (registry_activate(o->control_db, o->host) != 0) {
+        set_msg(msg, ml, "created but not yet activated in the control DB — re-run to finish%s", NULL);
         goto done;
     }
     out->created = true;
@@ -353,6 +428,7 @@ int cel_provision_create(const cel_provision_opts_t *o, cel_provision_result_t *
 
 done:
     if (stage_parent[0]) rm_tree(stage_parent);   /* empty after a successful rename */
+    cJSON_Delete(seed);
     flock(lfd, LOCK_UN);
     close(lfd);
     return rc;

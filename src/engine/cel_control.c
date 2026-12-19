@@ -62,6 +62,30 @@ int cel_control_register(const char *host) {
     return rc < 0 ? -1 : 0;
 }
 
+int cel_control_register_status(const char *host, const char *status) {
+    pthread_mutex_lock(&g_mtx);
+    int rc = exec_host("INSERT OR IGNORE INTO cel_registry(host, status) VALUES(?1, ?2)", host, status);
+    pthread_mutex_unlock(&g_mtx);
+    return rc < 0 ? -1 : 0;
+}
+
+int cel_control_transition(const char *host, const char *from, const char *to) {
+    if (!host || !from || !to || !g_db) return -1;
+    pthread_mutex_lock(&g_mtx);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (sqlite3_prepare_v2(g_db, "UPDATE cel_registry SET status=?3 WHERE host=?1 AND status=?2",
+                           -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, host, -1, SQLITE_STATIC);
+        sqlite3_bind_text(st, 2, from, -1, SQLITE_STATIC);
+        sqlite3_bind_text(st, 3, to,   -1, SQLITE_STATIC);
+        if (sqlite3_step(st) == SQLITE_DONE) rc = sqlite3_changes(g_db);
+    }
+    sqlite3_finalize(st);
+    pthread_mutex_unlock(&g_mtx);
+    return rc;
+}
+
 int cel_control_set_status(const char *host, const char *status) {
     pthread_mutex_lock(&g_mtx);
     int rc = exec_host("UPDATE cel_registry SET status=?2 WHERE host=?1", host, status);

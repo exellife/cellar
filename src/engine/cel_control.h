@@ -21,6 +21,13 @@ void cel_control_close(void);
 /* Register a host (no-op if already registered), defaulting to status 'active'. */
 int  cel_control_register(const char *host);
 
+/* Register a host with an initial status (no-op if already registered). 0 / -1. */
+int  cel_control_register_status(const char *host, const char *status);
+
+/* Compare-and-set: status `from` -> `to`. Returns rows changed (0 = not in `from`),
+ * or -1 on error. */
+int  cel_control_transition(const char *host, const char *from, const char *to);
+
 /* Set a registered host's status ("active" | "suspended"). Returns 1 if a row was
  * updated, 0 if the host isn't registered, -1 on error. */
 int  cel_control_set_status(const char *host, const char *status);

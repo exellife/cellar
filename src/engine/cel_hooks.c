@@ -893,8 +893,10 @@ int cel_hooks_on_provision(cel_lua_t *Lh, const cel_val_t *args, const cel_val_t
     lua_pushlightuserdata(L, (void *)args);
     lua_pushlightuserdata(L, (void *)who);
     if (cel_hook_pcall(L, 2, 2) != 0) {
-        if (errbuf && errlen) snprintf(errbuf, errlen, "%s", lua_tostring(L, -1));
-        LOG_ERROR("[hook] on_provision fault: %s", lua_tostring(L, -1));
+        const char *em = lua_tostring(L, -1);   /* NULL for a non-string error value */
+        if (!em) em = "(non-string error)";
+        if (errbuf && errlen) snprintf(errbuf, errlen, "%s", em);
+        LOG_ERROR("[hook] on_provision fault: %s", em);
         lua_pop(L, 1);
         return -1;
     }

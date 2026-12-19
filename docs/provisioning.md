@@ -19,9 +19,10 @@ CEL_ADMIN_PASSWORD="$OWNER_PW" \
 ## What it does, in order
 
 1. **Checks the host** (stricter than routing): lowercase DNS labels (`a-z 0-9 -`,
-   1–63 chars, no leading or trailing `-`), at most 253 chars, no port. With
-   `CEL_PROVISION_DOMAIN` set the host must be exactly `<name>.<domain>`. `<name>`
-   must not be a reserved label. The built-in list covers `www`, `api`, `admin`,
+   1–63 chars, no leading or trailing `-`), at most 253 chars, no port. The host
+   must be exactly `<name>.<domain>` for `CEL_PROVISION_DOMAIN`. Without that
+   variable the command refuses to run unless you pass `--any-domain`. `<name>` must
+   not be a reserved label or a punycode (`xn--`) look-alike. The built-in list covers `www`, `api`, `admin`,
    `auth`, `login`, `mail`, `billing`, `status` and similar; `CEL_PROVISION_RESERVED=a,b`
    adds more.
 2. **Builds the bundle in staging** (`<apps_dir>/.staging/…`, never routable):
@@ -39,23 +40,32 @@ CEL_ADMIN_PASSWORD="$OWNER_PW" \
    - runs the bundle's **`on_provision(args, who)`** hook once (see below).
 3. **Moves the finished bundle into place** with one atomic `rename`, marked by
    `<host>/.provisioned`.
-4. **Registers it** in the control DB (when `CEL_CONTROL_DB` is set). This happens
-   last, so a gated server serves the app only once it is complete. Without a
-   control DB the app is served as soon as step 3 lands.
+   Before the move, the host gets a control-DB row with status `provisioning`
+   (not served). That also proves the control DB is writable while everything
+   can still be discarded.
+4. **Activates it**: `provisioning` → `active`. With a control DB the app is served
+   from this point on, and an existing status is never overwritten, so a suspended
+   app stays suspended. Without a control DB the app is served as soon as step 3
+   lands.
 
 A running server picks the new app up on its first request: apps open lazily.
 
 ## Guarantees
 
 - **All or nothing.** Any failure (a bad template, a migration error,
-  `on_provision` raising or returning `false`, invalid seed JSON) deletes the
-  staging dir. No app dir is left, nothing is registered, and the exit code says why.
-- **Idempotent.** Re-running for a host that create-app already made returns
-  `created:false` with exit 0 and changes nothing, except that it registers the app
-  if an earlier run stopped before registering. It does not re-run migrations
+  `on_provision` raising or returning `false`, invalid seed JSON, a seed with no
+  `hooks.lua` to run it, an unwritable control DB) deletes the staging dir. No app
+  dir is left and nothing is served. One exception: if activation fails after the
+  move, the app is on disk but not served, and a re-run with the same owner
+  finishes it. Leftovers from a crashed run in `.staging/` are cleared by the next run.
+- **Idempotent, per owner.** The marker records the owner. Re-running with the
+  **same** `--admin` returns `created:false` plus the original `admin_id`, exit 0,
+  and changes nothing except finishing a run that stopped before activation. With
+  a **different** `--admin` the name is taken: exit 4. It does not re-run migrations
   (`cellar migrate <host>` does) or `on_provision`.
 - **Never touches a bundle it didn't make.** A `<host>` dir without the marker (from
-  `cellar provision`, or copied by hand) gives exit 4.
+  `cellar provision`, or copied by hand) gives exit 4, and so does one that appears
+  during the run (the move never replaces anything).
 - **Serialized.** Concurrent runs queue on `<apps_dir>/.provision.lock`.
 
 ## Output and exit codes
@@ -66,11 +76,11 @@ default (`CEL_LOG_LEVEL`).
 
 | exit | meaning |
 |---|---|
-| 0 | created, or already existed (`created:false`) |
+| 0 | created, or already existed for this owner (`created:false`, same `admin_id`) |
 | 1 | failed (template, migration, hook, seed, I/O). Nothing was left behind |
 | 2 | usage (bad or missing options) |
 | 3 | invalid or reserved host |
-| 4 | a bundle for this host exists that create-app didn't make |
+| 4 | the name is taken: another owner's app, or a bundle create-app didn't make. Ask for another name |
 
 ## `on_provision(args, who)`
 
@@ -108,7 +118,11 @@ To release, point new apps at a new release dir. For existing apps:
 - migrations stay per app: after updating `migrations/` in the release, run
   `cellar migrate <host>` for each app.
 - `cellar export` writes the files themselves, not the links, so an archive
-  restores on another machine.
+  restores on another machine. It follows a `public/` link only into the bundle or
+  the release recorded in `.provisioned`, and `cellar import` refuses archives whose
+  `public/` or `migrations/` is a link.
+- In copy mode, top-level links in the release (`hooks.lua -> src/hooks.lua`) are
+  resolved, so the copy holds the real file.
 
 ## Writing a provisioner
 
@@ -116,7 +130,7 @@ A bundle's hooks can't create apps; that stays a trusted, outside step. One way 
 drive it: the platform app's `rpc` validates the sign-up and enqueues a job or a row.
 A small daemon running as the cellar user picks it up, calls `cellar create-app`
 with the seed on stdin, and records the JSON result back. Exit 0 is safe to
-retry; on 1 fix the input and retry; on 3 ask the user for another name. Keep the
+retry; on 1 fix the input and retry; on 3 or 4 ask the user for another name. Keep the
 daemon's environment (`CEL_ADMIN_PASSWORD`, the seed) out of logs.
 
 **Not yet:** signing the person in to the new app (they sign up on the platform app,

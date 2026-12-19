@@ -30,6 +30,7 @@ typedef struct {
     const char *seed_json;       /* args for on_provision (NULL → {}) */
     const char *control_db;      /* CEL_CONTROL_DB, or NULL */
     const char *domain;          /* CEL_PROVISION_DOMAIN: host must be <label>.<domain> */
+    bool        any_domain;      /* no domain: accept any valid host (explicit opt-out) */
     const char *reserved_extra;  /* CEL_PROVISION_RESERVED: extra reserved labels (CSV) */
 } cel_provision_opts_t;
 

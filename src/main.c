@@ -617,7 +617,7 @@ static char *slurp(const char *path) {
  * stdout; exit 0 ok, 2 usage, 3 bad/reserved host, 4 conflict, 1 other failure. */
 static int run_create_app(int argc, char **argv) {
     const char *usage = "usage: cellar create-app <host> --admin <email> [--template <dir>] [--link] "
-                        "[--seed <file.json|->] [--email-verified]\n";
+                        "[--seed <file.json|->] [--email-verified] [--any-domain]\n";
     if (argc < 3 || argv[2][0] == '-') { fputs(usage, stderr); return 2; }
     cel_provision_opts_t o = { .host = argv[2] };
     const char *seed_path = NULL;
@@ -627,6 +627,7 @@ static int run_create_app(int argc, char **argv) {
         else if (!strcmp(argv[i], "--seed") && i + 1 < argc)     seed_path = argv[++i];
         else if (!strcmp(argv[i], "--link"))                      o.link = true;
         else if (!strcmp(argv[i], "--email-verified"))            o.email_verified = true;
+        else if (!strcmp(argv[i], "--any-domain"))                o.any_domain = true;
         else { fprintf(stderr, "create-app: unknown option '%s'\n", argv[i]); fputs(usage, stderr); return 2; }
     }
     if (!o.admin_email) { fputs(usage, stderr); return 2; }
@@ -674,7 +675,7 @@ static int run_create_app(int argc, char **argv) {
     cJSON_AddStringToObject(out, "host", argv[2]);
     if (rc == CEL_PROV_OK) {
         cJSON_AddBoolToObject(out, "created", res.created);
-        if (res.created) cJSON_AddStringToObject(out, "admin_id", res.admin_id);
+        if (res.admin_id[0]) cJSON_AddStringToObject(out, "admin_id", res.admin_id);
     } else {
         cJSON_AddStringToObject(out, "message", res.message);
     }
@@ -774,6 +775,34 @@ static int copy_file(const char *src, const char *dst) {
     return rc;
 }
 
+/* May export follow `pub` (a bundle's public/)? A real dir, yes. A symlink only if it
+ * resolves inside the bundle, or to the public/ of the release that create-app
+ * recorded in .provisioned (--link): never to an arbitrary path such as "/". */
+static int export_public_ok(const char *bundle, const char *pub) {
+    struct stat st;
+    if (lstat(pub, &st) != 0) return 1;
+    if (!S_ISLNK(st.st_mode)) return S_ISDIR(st.st_mode);
+    char real[PATH_MAX], broot[PATH_MAX];
+    if (!realpath(pub, real) || !realpath(bundle, broot)) return 0;
+    size_t bl = strlen(broot);
+    if (!strncmp(real, broot, bl) && real[bl] == '/') return 1;
+    char mp[PATH_MAX];
+    snprintf(mp, sizeof mp, "%s/.provisioned", bundle);
+    FILE *f = fopen(mp, "rb");
+    if (!f) return 0;
+    char buf[8192]; size_t n = fread(buf, 1, sizeof buf - 1, f); fclose(f); buf[n] = '\0';
+    cJSON *m = cJSON_Parse(buf);
+    const cJSON *t = m ? cJSON_GetObjectItemCaseSensitive(m, "template") : NULL;
+    int ok = 0;
+    if (cJSON_IsString(t)) {
+        char want[PATH_MAX], wreal[PATH_MAX];
+        snprintf(want, sizeof want, "%s/public", t->valuestring);
+        ok = realpath(want, wreal) && !strcmp(wreal, real);
+    }
+    cJSON_Delete(m);
+    return ok;
+}
+
 /* `cellar export <host> <out.tar.gz>` — package an app bundle into one portable
  * archive: a CONSISTENT, single-file snapshot of data.db (VACUUM INTO, safe even
  * while the app is being served), with live sessions stripped, plus hooks.lua,
@@ -836,7 +865,10 @@ static int run_export(int argc, char **argv) {
         /* "<public>/." copies the CONTENTS of public/ — through a top-level symlink
          * (a create-app --link bundle shares its release), so the archive holds the
          * files, not a link to a path on this machine. Links inside stay links. */
-        if (path_exists(pub_from)) {
+        if (path_exists(pub_from) && !export_public_ok(bundle, pub_from)) {
+            LOG_ERROR("export: %s points outside the bundle and its recorded release — refusing", pub_from);
+            ok = 0;
+        } else if (path_exists(pub_from)) {
             char pub_src[1510];
             snprintf(pub_src, sizeof pub_src, "%s/.", pub_from);
             mkdir(pub_to, 0755);
@@ -907,6 +939,17 @@ static int run_import(int argc, char **argv) {
             if (lstat(m, &mst) == 0 && !S_ISREG(mst.st_mode)) {   /* present but not a regular file */
                 LOG_ERROR("import: %s is not a regular file (a symlink? refusing)", f);
                 bad = 1;
+            }
+        }
+        {   /* public/ (and migrations/) must be real dirs too: a link would be served
+             * from, or exported through, an arbitrary path */
+            static const char *const dirs[] = { "public", "migrations", NULL };
+            for (int k = 0; !bad && dirs[k]; k++) {
+                char m[1500]; snprintf(m, sizeof m, "%s/%s", target, dirs[k]);
+                if (lstat(m, &mst) == 0 && !S_ISDIR(mst.st_mode)) {
+                    LOG_ERROR("import: %s/ is not a directory (a symlink? refusing)", dirs[k]);
+                    bad = 1;
+                }
             }
         }
         if (bad) { char *rmc[] = { "rm", "-rf", target, NULL }; run_argv(rmc); logger_shutdown(); return 1; }

@@ -56,6 +56,14 @@ set +e; OUT="$(ca shop1.example.test --admin owner@shop1 --template "$T" --link)
 chk "re-run -> exit 0" "$RC" "0"
 chk "re-run -> created=false" "$(js created "$OUT")" "False"
 
+FIRST_ID="$(CEL_ADMIN_PASSWORD=x ca shop1.example.test --admin owner@shop1 --template "$T" --link | python3 -c 'import json,sys;print(json.load(sys.stdin).get("admin_id"))')"
+chk "re-run reports the owner's admin_id" "$([ -n "$FIRST_ID" ] && [ "$FIRST_ID" != None ] && echo yes)" "yes"
+set +e; OUT="$(ca shop1.example.test --admin someone-else@x --template "$T" --link)"; RC=$?; set -e
+chk "same name, another owner -> exit 4 (taken)" "$RC" "4"
+
+# --- crashed runs' staging leftovers are cleared under the lock ---
+mkdir -p "$APPS/.staging/99999/ghost.example.test"; echo secret > "$APPS/.staging/99999/ghost.example.test/data.db"
+
 # --- a copied (not linked) app, and a passwordless owner, from stdin seed ---
 set +e
 OUT="$(echo '{"business":"Shop Two","locations":[]}' | ca shop2.example.test --admin owner@shop2 --template "$T" --seed - --email-verified)"; RC=$?
@@ -63,8 +71,16 @@ set -e
 chk "create shop2 (copied, no password) -> exit 0" "$RC" "0"
 chk "shop2 hooks.lua is a copy" "$([ -f "$APPS/shop2.example.test/hooks.lua" ] && [ ! -L "$APPS/shop2.example.test/hooks.lua" ] && echo yes)" "yes"
 
+chk "stale staging dir removed" "$([ -e "$APPS/.staging/99999" ] && echo exists || echo gone)" "gone"
+
 # --- host validation ---
-for h in www.example.test a.b.example.test Shop.example.test evil.com shop_1.example.test x-.example.test "shop.example.test:8080" example.test; do
+set +e; CEL_PROVISION_DOMAIN= ca shop9.example.test --admin o@x --template "$T" >/dev/null; RC=$?; set -e
+chk "no CEL_PROVISION_DOMAIN and no --any-domain -> exit 1" "$RC" "1"
+chk "...and nothing created" "$([ -e "$APPS/shop9.example.test" ] && echo exists || echo gone)" "gone"
+set +e; CEL_PROVISION_DOMAIN= CEL_CONTROL_DB= ca other.test --admin o@other --template "$T" --any-domain >/dev/null; RC=$?; set -e
+chk "--any-domain accepts another domain" "$RC" "0"
+rm -rf "$APPS/other.test"
+for h in xn--pypal-4ve.example.test www.example.test a.b.example.test Shop.example.test evil.com shop_1.example.test x-.example.test "shop.example.test:8080" example.test; do
     set +e; ca "$h" --admin o@x --template "$T" >/dev/null; RC=$?; set -e
     chk "bad host '$h' -> exit 3" "$RC" "3"
 done
@@ -94,11 +110,30 @@ chk "bad migration -> no app dir" "$([ -e "$APPS/badmig.example.test" ] && echo 
 printf '{ "_default": ' > "$W/broken/policies.json"; rm "$W/broken/migrations/0002_bad.sql"
 set +e; ca badpol.example.test --admin o@x --template "$W/broken" >/dev/null; RC=$?; set -e
 chk "unloadable policies.json -> exit 1" "$RC" "1"
+mkdir -p "$W/pubonly/public"; echo hi > "$W/pubonly/public/index.html"
+set +e; echo '{"a":1}' | ca nohooks.example.test --admin o@x --template "$W/pubonly" --seed - >/dev/null; RC=$?; set -e
+chk "seed but no hooks.lua -> exit 1" "$RC" "1"
+set +e; CEL_CONTROL_DB="$W/no/such/dir/control.db" ca noreg.example.test --admin o@x --template "$T" >/dev/null 2>&1; RC=$?; set -e
+chk "unwritable control DB -> exit 1" "$RC" "1"
+chk "...and no app dir left" "$([ -e "$APPS/noreg.example.test" ] && echo exists || echo gone)" "gone"
 set +e; echo 'not json' | ca badseed.example.test --admin o@x --template "$T" --seed - >/dev/null; RC=$?; set -e
 chk "invalid seed JSON -> exit 1" "$RC" "1"
 chk "no staging leftovers after failures" "$(ls -A "$APPS/.staging" 2>/dev/null | wc -l)" "0"
 LIST="$("$BIN" apps)"
 chk "registry has shop1 + shop2 only" "$(echo "$LIST" | grep -c 'example.test')" "2"
+chk "...all active" "$(echo "$LIST" | grep 'example.test' | grep -vc active || true)" "0"
+
+# --- copy mode resolves a top-level symlink in the release ---
+mkdir -p "$W/rel2/src"; cp "$T/hooks.lua" "$W/rel2/src/hooks.lua"; cp -R "$T/migrations" "$W/rel2/"
+ln -s src/hooks.lua "$W/rel2/hooks.lua"
+set +e; echo '{"business":"Four","locations":[]}' | ca shop4.example.test --admin owner@shop4 --template "$W/rel2" --seed - >/dev/null; RC=$?; set -e
+chk "copy of a release with a relative hooks.lua link -> exit 0" "$RC" "0"
+chk "...hooks.lua is a real file" "$([ -f "$APPS/shop4.example.test/hooks.lua" ] && [ ! -L "$APPS/shop4.example.test/hooks.lua" ] && echo yes)" "yes"
+
+# --- export refuses a public/ link that leaves the bundle and its release ---
+ln -s / "$APPS/legacy.example.test/public.evil"; rm -rf "$APPS/legacy.example.test/public"; mv "$APPS/legacy.example.test/public.evil" "$APPS/legacy.example.test/public"
+set +e; "$BIN" export legacy.example.test "$W/legacy.tgz" >/dev/null 2>&1; RC=$?; set -e
+chk "export with public -> / refused" "$([ "$RC" != 0 ] && echo refused || echo exported)" "refused"
 
 # --- export of a linked app carries the files, not links to this machine ---
 "$BIN" export shop1.example.test "$W/shop1.tgz" >/dev/null 2>&1
