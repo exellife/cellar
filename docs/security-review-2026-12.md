@@ -14,9 +14,17 @@ Each item has a checkbox; tick it and add the fixing commit when done.
 
 ---
 
+> **Status 2026-12-19 (branch `fixes-2026-12`):** P0 and P1 items fixed, each with a ctest
+> except #11 (needs an exhausted pool to trigger). #12 is only the short-term step; the
+> deferred-response handoff in portico is still open. Still open from #11: `after()` / rpc
+> hooks and `render_email` run holding a connection without the write lock, so a nested
+> `cellar.create_user` / `set_password` / `set_user_active` / `delete_user` takes the lock and
+> a second connection, and the VIA re-check in `rt_emit` takes a second connection; the pool
+> cap (now 64) makes these unlikely but not impossible. P2 items below are untouched.
+
 ## P0: fix now
 
-### [ ] 1. Session cache is not app-scoped: a token from app A works on app B — VERIFIED, critical when enabled
+### [x] 1. Session cache is not app-scoped: a token from app A works on app B — VERIFIED, critical when enabled — FIXED `77ed4b7`
 - **Where:** `src/core/session_cache.c:17-99` (one process-wide table keyed by raw token);
   `src/core/auth.c:446-448` returns on a cache hit before the current app's DB is consulted.
 - **When:** multi-app mode with `CEL_SESSION_CACHE_TTL > 0` (bench/README recommends enabling it).
@@ -28,7 +36,7 @@ Each item has a checkbox; tick it and add the fixing commit when done.
   ctest: two apps, cache on, token from A must be 401 on B.
 - **Mitigation until fixed:** `CEL_SESSION_CACHE_TTL=0` in multi-app deployments.
 
-### [ ] 2. Login over WebSocket has no rate limit — VERIFIED, high
+### [x] 2. Login over WebSocket has no rate limit — VERIFIED, high — FIXED `eba4386, 684ed3d`
 - **Where:** `src/main.c:145` (`OP_LOGIN` → `cel_handle_login`) → `src/handlers/auth_handlers.c:18`
   → `cel_api_login`. `g_auth_rl` is only checked in `src/handlers/http_routes.c`.
   Per-account lockout is off by default (`src/core/auth.c:44`).
@@ -37,7 +45,7 @@ Each item has a checkbox; tick it and add the fixing commit when done.
 - **Fix:** apply `g_auth_rl` (peer IP) inside `cel_handle_login`, or drop the WS login
   opcode. Consider lockout on by default.
 
-### [ ] 3. LuaJIT segfault kills every app (FEEDBACK.md open item) — root cause VERIFIED in part
+### [x] 3. LuaJIT segfault kills every app (FEEDBACK.md open item) — root cause VERIFIED in part — FIXED `af81fc1`
 - **Root cause (best analysis):** `cellar.rt_emit` re-enters the *same* `lua_State` from
   inside an FFI call: `C.cel_hook_rt_emit` (`src/engine/cel_hooks.c:255,488`) →
   `cel_realtime_publish` → `cel_api_rt_filter` → `cel_hooks_on_realtime` → `lua_pcall`
@@ -61,7 +69,7 @@ Each item has a checkbox; tick it and add the fixing commit when done.
 - Related: `#args.arr` always returns 0 on the proxy; expose `cellar.len()` or build with
   `LUAJIT_ENABLE_LUA52COMPAT`.
 
-### [ ] 4. TOTP brute force on `/auth/mfa/disable` and `/auth/mfa/recovery-codes` — CONFIRMED, medium-high
+### [x] 4. TOTP brute force on `/auth/mfa/disable` and `/auth/mfa/recovery-codes` — CONFIRMED, medium-high — FIXED `4513b8a, 3451ec2`
 - **Where:** `src/handlers/http_routes.c:314,325`; `src/core/mfa.c:181-228`.
 - **Issue:** no rate limit, no per-user failure count/lockout, no replay check
   (`last_used_step`), no password re-check.
@@ -70,7 +78,7 @@ Each item has a checkbox; tick it and add the fixing commit when done.
 - **Fix:** throttle both; reuse `verify_login`'s per-user lockout + `last_used_step`;
   require the current password; on disable, revoke the user's other sessions.
 
-### [ ] 5. Malformed per-app `policies.json` fails open — VERIFIED (load site), medium
+### [x] 5. Malformed per-app `policies.json` fails open — VERIFIED (load site), medium — FIXED `7aadf7a`
 - **Where:** `src/engine/cel_apps.c:154` stores `cel_policy_load(pj)` without a NULL
   check; `src/engine/policy.c:358` returns NULL on parse error.
 - **Issue:** the app silently falls back to the process default / built-in roles (no owner
@@ -78,7 +86,7 @@ Each item has a checkbox; tick it and add the fixing commit when done.
   policy refuses to boot on a parse error; the per-app one doesn't.
 - **Fix:** refuse to open the app (503) or deny-all if its policy file exists but fails to parse.
 
-### [ ] 6. `/sync/pull` has no single snapshot: changes can be lost for good — CONFIRMED, correctness
+### [x] 6. `/sync/pull` has no single snapshot: changes can be lost for good — CONFIRMED, correctness — FIXED `3895836`
 - **Where:** `src/engine/api.c:1055-1085`: each table read via its own `run_rows` →
   separate connection, separate snapshot.
 - **Failure:** a write to table A then a later one to table B (higher rev) both commit
@@ -88,7 +96,7 @@ Each item has a checkbox; tick it and add the fixing commit when done.
 
 ---
 
-### [ ] 13. With TLS on, any client can kill the server (SIGPIPE) — VERIFIED, critical when TLS is on
+### [x] 13. With TLS on, any client can kill the server (SIGPIPE) — VERIFIED, critical when TLS is on — FIXED `a99c508`
 - **Where:** portico's TLS write path (`ws_tls_write` → `SSL_write` on an `SSL_set_fd`
   socket BIO, which uses plain `write(2)`); cellar's `src/main.c` never ignores SIGPIPE.
   Found 2026-12-11, after the rest of this review.
@@ -102,7 +110,7 @@ Each item has a checkbox; tick it and add the fixing commit when done.
 
 ## P1: next
 
-### [ ] 7. `authorize()` hook skipped on embeds, sync pull, realtime subscribe — CONFIRMED, medium
+### [x] 7. `authorize()` hook skipped on embeds, sync pull, realtime subscribe — CONFIRMED, medium — FIXED `402b5c4`
 - **Where:** embeds `api.c:652-758`; `/sync/pull` `api.c:1031-1080`; subscribe `api.c:2040`.
   Only `cel_api_list` calls `hook_denies_read`.
 - **Also:** list calls `authorize` with `row=nil`, so a per-row deny written for `get`
@@ -110,7 +118,7 @@ Each item has a checkbox; tick it and add the fixing commit when done.
 - **Fix:** run table-level `authorize("list", X, nil)` in all three paths; document that
   list needs table-level logic.
 
-### [ ] 8. Realtime subscriptions never re-checked — CONFIRMED, medium
+### [x] 8. Realtime subscriptions never re-checked — CONFIRMED, medium — FIXED `b992547`
 - **Where:** `src/engine/realtime.c:140-166`, `api.c:2040`. Identity captured at subscribe;
   only VIA membership re-checked at publish (M-5 fix).
 - **Failure:** logout, deactivation, password change, role downgrade → socket keeps
@@ -118,7 +126,7 @@ Each item has a checkbox; tick it and add the fixing commit when done.
 - **Fix:** keep the session hash and re-resolve at publish, or drop the user's
   subscriptions on revocation.
 
-### [ ] 9. Emails not normalized → OAuth link takeover (new form of F1) — CONFIRMED, medium
+### [x] 9. Emails not normalized → OAuth link takeover (new form of F1) — CONFIRMED, medium — FIXED `f9fb7da, 3451ec2`
 - **Where:** `cel_users.email` unique but case-sensitive (`src/core/auth_schema.c:13`);
   register doesn't lowercase (`api.c:2138`); OAuth link matches
   `NOCASE … ORDER BY id LIMIT 1` (`src/core/auth.c:250`).
@@ -129,7 +137,7 @@ Each item has a checkbox; tick it and add the fixing commit when done.
   existing duplicates). Fix F1: never link to an unverified account, or strip its password
   identity and sessions on link.
 
-### [ ] 10. OAuth nonce optional; ID tokens replayable across apps — CONFIRMED, medium
+### [x] 10. OAuth nonce optional; ID tokens replayable across apps — CONFIRMED, medium — FIXED `7037e64 (opt-in require_nonce)`
 - **Where:** `api.c:1898-1900`, `src/core/oauth.c:395,459`. Nonce is client-supplied and
   may be omitted; client id falls back to one process-wide value.
 - **Attack:** an ID token posted to app A (visible to A's operator/frontend) replayed at
@@ -138,13 +146,13 @@ Each item has a checkbox; tick it and add the fixing commit when done.
   in multi-app mode. With G1, check `azp` against the client-id list. Ship with the mobile
   OAuth audience fix (FEEDBACK.md).
 
-### [ ] 11. Lock-order inversion in job worker and `/jobs/run` — CONFIRMED/PLAUSIBLE, deadlock
+### [x] 11. Lock-order inversion in job worker and `/jobs/run` — CONFIRMED/PLAUSIBLE, deadlock — FIXED `0b29b95 (worker, /jobs/run, notify fan-out; see note)`
 - **Where:** `src/engine/cel_worker.c:33-35`, `http_routes.c:562-563` take connection →
   write lock; `run_write` and the sync device upsert take write lock → connection.
 - **Failure:** deadlock under pool pressure (e.g. an `/rpc` holding two connections).
 - **Fix:** one order everywhere (write lock, then connection).
 
-### [ ] 12. HTTP handlers run on portico's event threads (breaks the design contract) — CONFIRMED
+### [x] 12. HTTP handlers run on portico's event threads (breaks the design contract) — CONFIRMED — FIXED `ce1255f (short-term: CEL_HTTP_THREADS)`
 - **Where:** `cel_http_router` runs inline from `portico/src/http/connection.c:1090`;
   threads hardcoded to 4 (`src/main.c:1153`). `docs/cellar-design.md:39,152` says SQLite
   and hooks never run on the loop. `POOL_DB` workers only serve WS opcodes.

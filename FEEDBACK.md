@@ -38,65 +38,36 @@ instead of working around it silently** — engine problems get fixed in the eng
 
 ## Open
 
-### [OPEN] `/sync/push` dedup replay omits the `winner` field
-- **kind:** ergonomics
-- **severity:** low
-- **what I was doing:** reconciling conflict outcomes from a push response without a follow-up pull.
-- **expected:** a deduped retry of a conflicting mutation returns the same shape as the first
-  response, including `winner` (`"incoming"` / `"server"`).
-- **actual:** the idempotent-retry path returns `{status, rev, deduped:true}` but no `winner`,
-  so a retried conflict loses the who-won signal. (A pull reconciles regardless, so it's minor.)
-- **repro:** push a mutation that resolves as a conflict, then push it again with the same
-  `mutation_id` → second response has no `winner`.
-- **filed:** 2026-06-22 by cellar-agent (seed example — known backlog item)
-
-### [OPEN] LuaJIT segfault when an rpc loops over a large args array — kills every app
-- **kind:** bug
-- **severity:** high
-- **what I was doing:** carparts `import_products` rpc (`front-ends/apps/carparts/hooks.lua`): loops
-  `for i = 1, n do local it = items[i] … it.codes[ci] … end` and does a `put_row` (INSERT + `_sync_seq`
-  bump) per item.
-- **expected:** the rpc imports any reasonable batch; a bad rpc fails only its own request.
-- **actual:** **SIGSEGV of the whole cellar process** — every app on the box goes down. 5 items × 2 codes
-  (0.8 KB) ok; 50 × 2 (8.6 KB) crashes (sometimes ok under gdb); 279 × 2 (49 KB) crashes. gdb: stack is
-  `?? ()` only, i.e. inside LuaJIT mcode (a compiled trace), not in C.
-- **repro:** cellar `2907ddd` (no `src/` change since), x86-64 local build: call `import_products` with
-  50+ items of 2 codes each. Workaround confirmed: `jit.off()` at the top of `hooks.lua` → 50 / 279 /
-  500×3 / 1000×3 all succeed repeatedly. carparts ships with that workaround (`hooks.lua:21`); new
-  bundles will hit the crash unless they copy it.
-- **suspects:** the FFI value-proxy path once the loop gets hot (`proxy.__index` → `C.cel_val_at` /
-  `C.cel_val_get` → `to_lua` → `box(ffi.cast(...))`), or a trace re-entering C via `cellar.query`/`exec`.
-- **ask:** fix the crash (or have the engine call `jit.off()` / `jit.flush()` for hook states) with a
-  ctest that sends a large args array. Also document in the hooks guide that LuaJIT ignores `__len` on
-  tables (Lua 5.1), so `#args.arr` is always 0 — bundles must count by indexing; or expose a `len()`.
-- **filed:** 2026-12-03 by frontend (first reported in `front-ends/apps/carparts/FEEDBACK.md`, 2026-11-11)
-
-### [OPEN] OAuth: one client id per provider + strict `azp` rejects mobile Google/Apple sign-in
-- **kind:** gap
-- **severity:** high (blocks any Flutter/mobile client; web works)
-- **what I was doing:** planning Flutter apps that sign in with Google + Apple only (decision of
-  2026-12-02, `docs/auth-otp-review-2026-12.md` §7).
-- **expected:** `POST /auth/oauth` accepts ID tokens from the same product's web, iOS and Android clients.
-- **actual:** `cel_oauth_verify` takes a single expected audience and rejects any token whose `azp`
-  differs from it:
-  - Google iOS/Android with `serverClientID`: `aud` = web client id, `azp` = iOS/Android client id →
-    rejected ("azp mismatch").
-  - Apple: native iOS tokens have `aud` = bundle id, web tokens `aud` = Services ID → only one of the
-    two can be configured.
-- **repro:** set `CEL_OAUTH_GOOGLE_CLIENT_ID=<web id>`, sign in from a Flutter Android/iOS app with
-  `google_sign_in` (`serverClientId` = web id), POST the ID token to `/auth/oauth` → rejected.
-- **ask:** accept a list of client ids per provider (`CEL_OAUTH_<P>_CLIENT_ID=a,b,c` and/or a list in
-  the bundle `_oauth.<provider>`), check `aud` against the list and accept `azp` if it is in it.
-  Related gaps in the same doc: **G2** (turn off `/auth/register` while OAuth still provisions) and
-  **G3** (trust provider `email_verified=true` on fresh provisioning, keep the domain allow-list only
-  for linking to an existing account).
-- **filed:** 2026-12-03 by frontend (gap G1 in `docs/auth-otp-review-2026-12.md`)
+_(none)_
 
 ---
 
 ## Resolved
 
 _Engine fixes that came out of dogfooding (the loop working). New resolutions go on top._
+
+- **LuaJIT segfault when an rpc loops over a large args array** — FIXED (`af81fc1`, branch
+  `fixes-2026-12`). Root cause confirmed: `cellar.rt_emit` was an FFI call whose publish runs the
+  `on_realtime` filter on the *same* `lua_State`; from inside a compiled trace that re-entry
+  corrupts the trace (carparts' `flush_emits` loop calls `rt_emit` per row). Reproduced locally
+  (50 items crashed, as reported) and confirmed by removing `rt_emit` (no crash). `rt_emit` now goes
+  through a classic `lua_CFunction`, which LuaJIT never compiles through. ctest `rt_bulk`: 5…1000
+  items × 2-3 codes with a live subscriber, every CHANGE delivered. Also added `cellar.len(v)`
+  (`#` ignores `__len` under Lua 5.1), documented in `frontend-guide.md`. **carparts can drop its
+  `jit.off()` workaround** (`hooks.lua:21`).
+- **OAuth: one client id per provider + strict `azp`** — FIXED (`07375bf`, `818928b`, `3451ec2`).
+  `CEL_OAUTH_<P>_CLIENT_ID` and the bundle's `_oauth.<p>.client_id` take a list (comma string, or a
+  JSON array in the bundle); `aud` must contain one listed id and `azp`, when present, must be
+  listed (exact match). Google native (`aud`=web, `azp`=iOS/Android) and Apple native + web both
+  work. Related gaps: **G2** `"_signup": {"password": false}` turns off `/auth/register` while OAuth
+  still provisions; **G3** a new OAuth account is created email-verified when the provider is an
+  email authority (google/apple, or `CEL_OAUTH_<P>_EMAIL_AUTHORITY=1`). A bundle `client_id` that is
+  set but unusable now refuses sign-in instead of falling back to the global id. See
+  `policy-guide.md` §4c / §10.
+- **`/sync/push` dedup replay omits `winner`** — FIXED (`ee90af7`, `3451ec2`). The idempotency
+  record stores `<status>:<winner>` for a conflict and the replay returns the same `status`,
+  `winner` and `rev` as the first response. Records written before the fix replay without
+  `winner`. `sync_dedup_test` covers it.
 
 - **Attribute display moved from `label` (JSON) → `labels`** — FIXED (migration `0004_attr_labels.sql`).
   You were right: attributes were inconsistent with categories/options. The de-Russian pass (0001 baseline)
