@@ -121,6 +121,15 @@ def main():
     chk("case-insensitive link to existing account (no duplicate)",
         s == 200 and (b or {}).get("user", {}).get("email") == case_env, f"status={s} body={b}")
 
+    # 3f. G3: a brand-new account on an UNTRUSTED domain (Workspace / Apple custom
+    #     domain) is created email-VERIFIED — the provider asserted it and there is
+    #     no prior owner; the allow-list only gates linking (3b).
+    s, b = oauth("test", mint("oidc|fresh-1", "fresh@other.local"))
+    u = (b or {}).get("user", {})
+    chk("fresh untrusted-domain account provisions verified (G3)",
+        s == 200 and u.get("email") == "fresh@other.local" and u.get("email_verified") is True,
+        f"status={s} user={u}")
+
     # 3c. H-2: federated login honors the SAME MFA gate as password login. Enroll
     #     TOTP on the OAuth-provisioned user, then signing in via OAuth must return
     #     an mfa_required challenge (no session), completed via /auth/mfa/verify.

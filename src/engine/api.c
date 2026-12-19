@@ -2146,6 +2146,8 @@ static bool valid_email_syntax(const char *e) {
 }
 
 cel_api_result_t cel_api_register(const cJSON *req) {
+    if (!cel_policy_password_signup_enabled())          /* G2: OAuth-only signup */
+        return result_error(403, "password signup is disabled");
     const cJSON *email  = cJSON_GetObjectItemCaseSensitive(req, "email");
     const cJSON *pass   = cJSON_GetObjectItemCaseSensitive(req, "password");
     const cJSON *role_j = cJSON_GetObjectItemCaseSensitive(req, "role");

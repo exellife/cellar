@@ -68,7 +68,7 @@ Shape:
 ```
 
 Top-level keys come in two kinds:
-- **Reserved** (start with `_`): `_default`, `_roles`, `_rpc`, `_session`, `_oauth`, `_mail`.
+- **Reserved** (start with `_`): `_default`, `_roles`, `_rpc`, `_session`, `_oauth`, `_mail`, `_signup`.
 - **Table entries**: every other key is a table name; its value configures that table.
 
 > ⚠️ **Applying changes.** `policies.json` is loaded the first time an app is served and
@@ -221,8 +221,26 @@ but a bundle can declare its **own** client id so its sign-in shows *its own* co
 }
 ```
 
+One product often has **several clients** with one provider: a web client plus native
+iOS / Android clients (Google), or a Services ID for web plus the app's bundle id (Apple).
+Give them all, as an array or a comma-separated string:
+
+```jsonc
+"_oauth": {
+  "google": { "client_id": ["web-123.apps.googleusercontent.com",
+                            "ios-456.apps.googleusercontent.com",
+                            "android-789.apps.googleusercontent.com"] },
+  "apple":  { "client_id": "com.example.app,com.example.web" }
+}
+```
+
+The token's `aud` must contain **one of** the listed ids, and `azp`, when present, must also
+be one of them (Google native sign-in with `serverClientId` sends `aud` = web id,
+`azp` = the iOS/Android id). Matching is exact per id. `CEL_OAUTH_<NAME>_CLIENT_ID` takes
+the same comma-separated list.
+
 How it resolves (per provider):
-- **Bundle `_oauth.<provider>.client_id` set** → the ID token's `aud` must match **that** client id.
+- **Bundle `_oauth.<provider>.client_id` set** → the ID token's `aud` must match **that** client id (or one of that list).
 - **Not set** → falls back to the process-wide `CEL_OAUTH_<NAME>_CLIENT_ID` (the umbrella default).
 - **Neither set** (provider enabled with only issuer + JWKS) → verification **fails closed**.
 
@@ -470,6 +488,18 @@ they're **deny-by-default and must be whitelisted** under `_rpc`:
 
 For production you typically turn `self_register` **off** and have an admin create staff
 via the admin user-creation endpoint. For local testing it's convenient to leave on.
+
+**OAuth-only signup** (e.g. "Sign in with Google / Apple" and no passwords): keep the
+`self_register` role (OAuth auto-provisioning uses it) and switch the password path off:
+
+```jsonc
+"_signup": { "password": false }
+```
+
+`POST /auth/register` then returns `403 "password signup is disabled"`, while `/auth/oauth`
+still creates new users. A new OAuth account is created **email-verified** (the provider
+asserted `email_verified=true`, which provisioning requires). `CEL_OAUTH_<NAME>_TRUSTED_DOMAINS`
+still decides whether a sign-in may **link** to an existing account with that email.
 
 ---
 

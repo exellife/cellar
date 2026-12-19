@@ -242,6 +242,16 @@ const char *cel_policy_oauth_client_id(const char *provider, char *buf, size_t n
     return NULL;
 }
 
+/* Password self-registration switch (G2): `"_signup": { "password": false }` turns
+ * off POST /auth/register while OAuth still auto-provisions with the same
+ * self_register role. Default (absent / anything but false) = enabled. */
+bool cel_policy_password_signup_enabled(void) {
+    if (!active()) return true;
+    const cJSON *su = cJSON_GetObjectItemCaseSensitive(active(), "_signup");
+    if (!cJSON_IsObject(su)) return true;
+    return !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(su, "password"));
+}
+
 /* A field of the per-app `_mail` block ("from" | "from_name"), or NULL when unset
  * (caller falls back to the process-wide CEL_MAIL_FROM / _FROM_NAME). Only these
  * public identity fields are read — SMTP credentials never come from the bundle. */

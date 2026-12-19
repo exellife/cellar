@@ -267,6 +267,7 @@ int cel_auth_oauth_login(const char *provider, const char *sub,
      *    email: cel_users.email is UNIQUE, so a squatted address then blocks the
      *    owner's own registration and pollutes the table (audit medium). No account
      *    + can't provision => INVALID. */
+    bool provisioned = false;
     if (!user_id[0]) {
         if (!provision_role || !*provision_role || !email || !*email || !email_verified) {
             rc = CEL_AUTH_INVALID; goto out;
@@ -283,10 +284,16 @@ int cel_auth_oauth_login(const char *provider, const char *sub,
                            "VALUES(?1,?2,?3,?4)", ins, 4);
         }
         if (!ok || !tx(c, "COMMIT")) { tx(c, "ROLLBACK"); goto out; }   /* rc stays DBERR */
+        provisioned = true;
     }
 
-    /* A provider-verified email confirms the account's email only when trusted. */
-    if (email_verified && email && *email && email_link_trusted) {
+    /* A provider-verified email confirms the account's email when the domain is
+     * trusted, OR when this login just created the account (G3): a fresh account
+     * was provisioned only because the provider asserted email_verified, and there
+     * is no prior owner to protect — the H-3 allow-list guards LINKING to an
+     * existing account, not this. Without it, Workspace / Apple users on custom
+     * domains stayed "unverified" and app email gates blocked them. */
+    if (email_verified && email && *email && (email_link_trusted || provisioned)) {
         char now[24]; snprintf(now, sizeof now, "%ld", cel_now_epoch());
         const char *uv[3] = { now, user_id, email };
         cel_db_exec(c, "UPDATE cel_users SET email_verified_at=COALESCE(email_verified_at, ?1) "

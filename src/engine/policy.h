@@ -123,6 +123,10 @@ int cel_policy_rpc_names(const char **out, int max);
  * read here; SMTP/OAuth secrets never live in the bundle. */
 const char *cel_policy_oauth_client_id(const char *provider, char *buf, size_t n);
 
+/* False when the bundle sets "_signup": { "password": false }: POST /auth/register
+ * is refused (403) while OAuth sign-in still provisions new users. */
+bool cel_policy_password_signup_enabled(void);
+
 /* Per-app email From address / display name, from the thread-active bundle's
  * `_mail` (e.g. { "from": "no-reply@app.com", "from_name": "App" }). Each returns
  * NULL when unset, so callers fall back to the process-wide CEL_MAIL_FROM /
