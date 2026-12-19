@@ -14,6 +14,10 @@ chk() { if [ "$2" = "$3" ]; then echo "  ok    $1 ($2)"; else echo "  FAIL  $1: 
 
 CEL_APPS_DIR="$APPS" CEL_LOG_LEVEL=error "$BIN" provision a.example admin@a secret123 >/dev/null 2>&1
 CEL_APPS_DIR="$APPS" CEL_LOG_LEVEL=error "$BIN" provision b.example admin@b secret123 >/dev/null 2>&1
+CEL_APPS_DIR="$APPS" CEL_LOG_LEVEL=error "$BIN" provision c.example admin@c secret123 >/dev/null 2>&1
+# c.example: a policies.json that does NOT parse (review 2026-12 #5) — must fail
+# closed (app not served), never fall back to the built-in roles.
+printf '{ "_default": "deny", "notes": { ' > "$APPS/c.example/policies.json"
 
 # a.example: a policy that opens a 'member' role to self-registration.
 # b.example: NO policies.json -> built-in defaults (no self-registerable role).
@@ -39,6 +43,16 @@ B="$(reg b.example m@b)"   # b.example has no such policy -> denied
 chk "a.example: member self-register NOT denied" "$([ "$A" != "403" ] && echo ok || echo denied)" "ok"
 chk "a.example: 2xx"                              "$([ "$A" -ge 200 ] && [ "$A" -lt 300 ] && echo yes || echo no)" "yes"
 chk "b.example: member self-register DENIED 403"  "$B" "403"
+
+# c.example's broken policy: the app is refused, not served with default roles
+C="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: c.example' -X POST -H 'Content-Type: application/json' \
+     -d '{"email":"admin@c","password":"secret123"}' "$U/auth/login")"
+chk "c.example (malformed policies.json): refused" "$C" "404"
+# ...and served again once the file is fixed (nothing was cached)
+printf '{ "_default": "deny" }' > "$APPS/c.example/policies.json"
+C="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: c.example' -X POST -H 'Content-Type: application/json' \
+     -d '{"email":"admin@c","password":"secret123"}' "$U/auth/login")"
+chk "c.example after fixing the file: login 200" "$C" "200"
 
 # Same binary, same request, same instant — the only difference is each app's
 # policies.json. That is per-app policy.

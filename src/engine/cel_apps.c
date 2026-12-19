@@ -110,15 +110,39 @@ static cel_app_t *open_into_cache(const char *host, const char *db_path) {
     /* Pinned: this cache holds the handle for the process lifetime, so it must
      * never be LRU-evicted/freed underneath us (else a remote use-after-free
      * driveable by varying the Host header). */
+    /* Per-app authorization policy from <bundle dir>/policies.json (absent → the
+     * process default). A file that EXISTS but doesn't load (bad JSON, empty,
+     * unreadable) must not silently fall back to the default/built-in roles (no
+     * owner scoping, editor writes everything): refuse to open the app instead,
+     * like the process-level policy refuses to boot (review 2026-12 #5). Nothing
+     * is cached, so the next request retries and picks up the fixed file. */
+    char dir[1024];
+    snprintf(dir, sizeof dir, "%s", db_path);
+    char *slash = strrchr(dir, '/');
+    if (slash) *slash = '\0'; else snprintf(dir, sizeof dir, ".");
+    char pj[1100];
+    snprintf(pj, sizeof pj, "%s/policies.json", dir);
+    cel_policy_t *policy = NULL;
+    struct stat pst;
+    if (stat(pj, &pst) == 0) {
+        policy = cel_policy_load(pj);
+        if (!policy) {
+            LOG_ERROR("apps: '%s' exists but could not be loaded — refusing to open '%s' "
+                      "(fix the file; the app is served again on the next request)", pj, host);
+            return NULL;
+        }
+    }
+
     app_db_t *db = app_db_get_pinned(db_path);
-    if (!db) return NULL;
+    if (!db) { cel_policy_free(policy); return NULL; }
     sqlite3 *c = app_db_conn_acquire(db);
-    if (!c) return NULL;
+    if (!c) { cel_policy_free(policy); return NULL; }
     /* Migration is atomic (all-or-nothing); a failure leaves the db at its prior
      * consistent version. Refuse to open rather than serve a half-migrated schema. */
     if (cel_auth_schema_apply(c) != 0) {
         LOG_ERROR("apps: auth schema migration failed for '%s' — refusing to open", host);
         app_db_conn_release(db, c);
+        cel_policy_free(policy);
         return NULL;
     }
     cel_catalog_t *cat = cel_catalog_build_sqlite(c);
@@ -141,17 +165,9 @@ static cel_app_t *open_into_cache(const char *host, const char *db_path) {
 
     /* the bundle dir is data.db's directory; hooks live in <dir>/hooks.lua and the
      * front-end in <dir>/public */
-    char dir[1024];
-    snprintf(dir, sizeof dir, "%s", db_path);
-    char *slash = strrchr(dir, '/');
-    if (slash) *slash = '\0'; else snprintf(dir, sizeof dir, ".");
     snprintf(slot->bundle_dir, sizeof slot->bundle_dir, "%s", dir);
     slot->hooks = cel_hook_app_create(dir);
-
-    /* per-app authorization policy from <dir>/policies.json (NULL → process default) */
-    char pj[1100];
-    snprintf(pj, sizeof pj, "%s/policies.json", dir);
-    slot->policy = cel_policy_load(pj);
+    slot->policy = policy;   /* NULL → process default */
 
     open_bg_services(slot, db_path);
 
