@@ -227,7 +227,7 @@ static int email_taken_nocase(sqlite3 *c, const char *email) {
 
 int cel_auth_oauth_login(const char *provider, const char *sub,
                          const char *email, bool email_verified, bool email_link_trusted,
-                         const char *provision_role,
+                         bool email_authority, const char *provision_role,
                          char *out_token, size_t token_size,
                          char *out_challenge, size_t challenge_size, cel_user_t *out_user) {
     if (!provider || !*provider || !sub || !*sub) return CEL_AUTH_INVALID;
@@ -272,6 +272,7 @@ int cel_auth_oauth_login(const char *provider, const char *sub,
              * ownership, so drop every credential the row had before — its password
              * identity, sessions and device tokens — before linking. The real owner
              * signs in with the provider (and can set a password later). */
+            bool in_tx = false;
             {
                 char vb[24] = {0};
                 const char *pv[1] = { user_id };
@@ -279,18 +280,34 @@ int cel_auth_oauth_login(const char *provider, const char *sub,
                                          pv, 1, vb, sizeof vb);
                 if (vf < 0) goto out;
                 if (vf == 0 || !vb[0]) {
-                    cel_db_exec(c, "DELETE FROM cel_identities WHERE user_id=?1 AND provider='password'", pv, 1);
-                    cel_db_exec(c, "DELETE FROM cel_sessions WHERE user_id=?1", pv, 1);
-                    cel_db_exec(c, "DELETE FROM cel_device_tokens WHERE user_id=?1", pv, 1);
+                    /* Everything the unproven prior holder could have set up goes:
+                     * every identity (password or other providers), sessions, device
+                     * tokens, MFA (else the real owner hits the attacker's TOTP) and
+                     * push subscriptions (else notifications go to the attacker). One
+                     * transaction with the new link. */
+                    if (!tx(c, "BEGIN")) goto out;
+                    in_tx = true;
+                    static const char *const strip[] = {
+                        "DELETE FROM cel_identities WHERE user_id=?1",
+                        "DELETE FROM cel_sessions WHERE user_id=?1",
+                        "DELETE FROM cel_device_tokens WHERE user_id=?1",
+                        "DELETE FROM cel_mfa_challenges WHERE user_id=?1",
+                        "DELETE FROM cel_mfa_recovery WHERE user_id=?1",
+                        "DELETE FROM cel_mfa WHERE user_id=?1",
+                        "DELETE FROM cel_push_subscriptions WHERE user_id=?1",
+                    };
+                    for (size_t k = 0; k < sizeof strip / sizeof *strip; k++)
+                        if (!cel_db_exec(c, strip[k], pv, 1)) { tx(c, "ROLLBACK"); goto out; }
                     cel_session_cache_clear();   /* can't evict by user id */
-                    LOG_INFO("oauth: linked %s to an unverified account — prior password/sessions revoked",
+                    LOG_INFO("oauth: linked %s to an unverified account — its prior credentials were removed",
                              provider);
                 }
             }
             char iid[37]; cel_uuid_v4(iid, sizeof iid);
             const char *ins[4] = { iid, user_id, provider, sub };
-            cel_db_exec(c, "INSERT INTO cel_identities(id, user_id, provider, provider_uid) "
+            bool linked = cel_db_exec(c, "INSERT INTO cel_identities(id, user_id, provider, provider_uid) "
                       "VALUES(?1,?2,?3,?4) ON CONFLICT(provider, provider_uid) DO NOTHING", ins, 4);
+            if (in_tx && !(linked && tx(c, "COMMIT"))) { tx(c, "ROLLBACK"); goto out; }
         }
     }
 
@@ -325,8 +342,11 @@ int cel_auth_oauth_login(const char *provider, const char *sub,
      * was provisioned only because the provider asserted email_verified, and there
      * is no prior owner to protect — the H-3 allow-list guards LINKING to an
      * existing account, not this. Without it, Workspace / Apple users on custom
-     * domains stayed "unverified" and app email gates blocked them. */
-    if (email_verified && email && *email && (email_link_trusted || provisioned)) {
+     * domains stayed "unverified" and app email gates blocked them. Only for an
+     * email-authority provider (google/apple, or opted in): a lax provider's claim
+     * must not produce a "verified" row that a later trusted link would keep (and
+     * skip the F1 credential reset for). */
+    if (email_verified && email && *email && (email_link_trusted || (provisioned && email_authority))) {
         char now[24]; snprintf(now, sizeof now, "%ld", cel_now_epoch());
         const char *uv[3] = { now, user_id, email };
         cel_db_exec(c, "UPDATE cel_users SET email_verified_at=COALESCE(email_verified_at, ?1) "

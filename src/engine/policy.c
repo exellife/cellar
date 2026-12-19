@@ -221,9 +221,13 @@ const char *cel_policy_oauth_client_id(const char *provider, char *buf, size_t n
     const cJSON *prov = cJSON_GetObjectItemCaseSensitive(oauth, provider);
     if (!cJSON_IsObject(prov)) return NULL;
     const cJSON *cid = cJSON_GetObjectItemCaseSensitive(prov, "client_id");
+    if (!cid) return NULL;                      /* not set: fall back to the env default */
+    /* From here the bundle DID set client_id: if it can't be used, return "" (set
+     * but unusable) so the caller refuses, rather than NULL, which would silently
+     * accept tokens for the process-wide client (another app's, in multi-app). */
     if (cJSON_IsString(cid)) {
-        if (!cid->valuestring[0] || strlen(cid->valuestring) >= n) return NULL;
-        snprintf(buf, n, "%s", cid->valuestring);   /* may already be "a,b,c" */
+        if (cid->valuestring[0] && strlen(cid->valuestring) < n)
+            snprintf(buf, n, "%s", cid->valuestring);   /* may already be "a,b,c" */
         return buf;
     }
     if (cJSON_IsArray(cid)) {   /* ["web-id", "ios-id", "android-id"] -> "web-id,ios-id,android-id" */
@@ -232,14 +236,14 @@ const char *cel_policy_oauth_client_id(const char *provider, char *buf, size_t n
         cJSON_ArrayForEach(e, cid) {
             if (!cJSON_IsString(e) || !e->valuestring[0] || strchr(e->valuestring, ',')) continue;
             size_t l = strlen(e->valuestring);
-            if (len + (len ? 1 : 0) + l >= n) return NULL;   /* would truncate: fail back */
+            if (len + (len ? 1 : 0) + l >= n) { buf[0] = '\0'; return buf; }   /* won't fit */
             if (len) buf[len++] = ',';
             memcpy(buf + len, e->valuestring, l + 1);
             len += l;
         }
-        return len ? buf : NULL;
+        return buf;
     }
-    return NULL;
+    return buf;   /* wrong type: set but unusable */
 }
 
 /* Password self-registration switch (G2): `"_signup": { "password": false }` turns

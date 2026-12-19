@@ -306,11 +306,12 @@ int main(void) {
 
     /* malformed shapes must not crash and must yield NULL (fail back to env) */
     load_policy("{ \"_oauth\": { \"google\": { \"client_id\": 42 } } }");
-    chk_str("non-string client_id -> NULL", cel_policy_oauth_client_id("google"), NULL);
+    chk_str("non-string client_id -> \"\" (set but unusable: refuse, no fallback)",
+            cel_policy_oauth_client_id("google"), "");
     load_policy("{ \"_oauth\": { \"google\": \"nope\" } }");
     chk_str("provider not an object -> NULL", cel_policy_oauth_client_id("google"), NULL);
     load_policy("{ \"_oauth\": { \"google\": { \"client_id\": \"\" } } }");
-    chk_str("empty client_id -> NULL", cel_policy_oauth_client_id("google"), NULL);
+    chk_str("empty client_id -> \"\" (refuse)", cel_policy_oauth_client_id("google"), "");
     /* several clients of one product (web + native) */
     load_policy("{ \"_oauth\": { \"google\": { \"client_id\": [\"web-1\", \"ios-2\", 7, \"and-3\"] } } }");
     chk_str("client_id array -> comma list (non-strings skipped)", cel_policy_oauth_client_id("google"),
@@ -318,7 +319,7 @@ int main(void) {
     load_policy("{ \"_oauth\": { \"apple\": { \"client_id\": \"com.x.app,com.x.web\" } } }");
     chk_str("client_id comma string kept", cel_policy_oauth_client_id("apple"), "com.x.app,com.x.web");
     load_policy("{ \"_oauth\": { \"google\": { \"client_id\": [] } } }");
-    chk_str("empty array -> NULL", cel_policy_oauth_client_id("google"), NULL);
+    chk_str("empty array -> \"\" (refuse)", cel_policy_oauth_client_id("google"), "");
 #undef cel_policy_oauth_client_id
 
     /* ---- per-app email From (bundle _mail) ---- */

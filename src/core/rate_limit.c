@@ -96,12 +96,22 @@ bool cel_ratelimit_allow(cel_ratelimit_t *rl, const char *key) {
             for (int i = 0; i < NBUCKETS; i++) rl->buckets[i] = sweep_chain(rl, rl->buckets[i], now);
         }
         if (rl->count >= MAX_ENTRIES) {
-            /* Still full: every tracked key was used within its window. Don't grow
-             * past the bound (memory stays capped); let this untracked key through
-             * (fail open, as on OOM) rather than evict a live bucket, which would
-             * hand that key a fresh burst. */
-            pthread_mutex_unlock(&rl->lock);
-            return true;
+            /* Still full: every tracked key was used within its window. Neither grow
+             * past the bound nor let new keys through untracked (that let a flood of
+             * fresh keys switch the limiter off). Evict the least-recently-used bucket
+             * from this key's chain (or the next non-empty one): a key being hammered
+             * right now is recent, so it keeps its bucket. */
+            for (unsigned k = 0; k < NBUCKETS; k++) {
+                rl_node_t **chain = &rl->buckets[(b + k) & (NBUCKETS - 1)];
+                if (!*chain) continue;
+                rl_node_t **victim = chain;
+                for (rl_node_t **pp = chain; *pp; pp = &(*pp)->next)
+                    if ((*pp)->last < (*victim)->last) victim = pp;
+                rl_node_t *v = *victim;
+                *victim = v->next;
+                free(v->key); free(v); rl->count--;
+                break;
+            }
         }
         n = malloc(sizeof *n);
         if (!n) { pthread_mutex_unlock(&rl->lock); return true; }  /* fail open */

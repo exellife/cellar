@@ -31,6 +31,7 @@ typedef struct {
     char jwks_uri[256];
     char audience[1024];         /* the OAuth client id(s) this deployment expects (comma list) */
     char trusted_domains[256];   /* CSV email domains this provider may auto-link (H-3) */
+    bool email_authority;        /* its email_verified=true is trusted to mark a NEW account verified */
 } provider_t;
 
 static provider_t g_providers[MAX_PROVIDERS];
@@ -75,6 +76,11 @@ void cel_oauth_init(void) {
         memset(&p, 0, sizeof p);
         snprintf(p.name, sizeof p.name, "%s", tok);
         provider_defaults(p.name, p.issuer, p.jwks_uri);
+        /* Google and Apple only assert email_verified for addresses the user proved;
+         * any other provider must be declared an email authority by the operator. */
+        p.email_authority = !strcmp(p.name, "google") || !strcmp(p.name, "apple");
+        const char *ea = env_for(tok, "EMAIL_AUTHORITY");
+        if (ea) p.email_authority = !strcmp(ea, "1") || !strcasecmp(ea, "true");
 
         const char *iss = env_for(tok, "ISSUER");
         const char *jwk = env_for(tok, "JWKS");
@@ -108,6 +114,11 @@ bool cel_oauth_enabled(void) { return g_nproviders > 0; }
  * stops a loose or hostile IdP from asserting a victim's "verified" email to take
  * over the account; merging by email is allowed only for domains the operator
  * vouches the provider is authoritative for. Matching is case-insensitive. */
+bool cel_oauth_email_authority(const char *provider) {
+    const provider_t *p = provider ? find_provider(provider) : NULL;
+    return p && p->email_authority;
+}
+
 bool cel_oauth_email_link_allowed(const char *provider, const char *email) {
     if (!provider || !email) return false;
     const char *at = strrchr(email, '@');

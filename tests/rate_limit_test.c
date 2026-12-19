@@ -85,6 +85,10 @@ int main(void) {
         long n = cel_ratelimit_size(fl);
         chk("flood: size capped at 100000", n <= 100000);
         chk("flood: the throttled key keeps its bucket", !cel_ratelimit_allow(fl, "victim"));
+        /* new keys arriving at the cap are still TRACKED (not waved through) */
+        chk("flood: a new key at the cap is limited too",
+            cel_ratelimit_allow(fl, "newcomer") && cel_ratelimit_allow(fl, "newcomer") &&
+            cel_ratelimit_allow(fl, "newcomer") && !cel_ratelimit_allow(fl, "newcomer"));
         cel_ratelimit_destroy(fl);
 
         /* idle one-shot keys are reclaimed once their window has refilled them */

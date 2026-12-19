@@ -152,16 +152,21 @@ int main(void) {
         CHECK(cel_mfa_required_for(uid) == false, "not required after disable");
     }
 
-    /* failed codes on disable count toward the lockout (no free guessing) */
+    /* failed codes on disable spend a per-user budget (no free guessing), but do
+     * NOT lock the owner's login: a stolen bearer token must not be able to. */
     {
         char s3[64], u3[256], k[16], cc[CEL_MFA_RECOVERY_N][CEL_MFA_RECOVERY_LEN];
         cel_mfa_enroll(uid, s3, sizeof s3, u3, sizeof u3);
         code_now(s3, k, sizeof k);
         cel_mfa_confirm(uid, k, cc);
-        for (int i = 0; i < 10; i++) cel_mfa_disable(uid, "000000");       /* MAX_MFA_FAILURES */
+        for (int i = 0; i < 10; i++) cel_mfa_disable(uid, "000000");
         char good[16]; cel_totp_code_at(s3, (uint64_t)time(NULL) + 30, good, sizeof good);
-        CHECK(cel_mfa_disable(uid, good) == CEL_MFA_INVALID, "10 wrong disable codes lock it out");
-        CHECK(cel_mfa_reset("m@x.com") == 1, "operator reset still works while locked");
+        CHECK(cel_mfa_disable(uid, good) == CEL_MFA_INVALID, "wrong disable codes exhaust the op budget");
+        char chal[129], tok[129]; cel_user_t u;
+        cel_mfa_create_challenge(uid, chal, sizeof chal);
+        CHECK(cel_mfa_verify_login(chal, good, tok, sizeof tok, &u) == CEL_MFA_OK,
+              "...but the owner's MFA login is NOT locked by them");
+        CHECK(cel_mfa_reset("m@x.com") == 1, "operator reset still works");
     }
 
     /* admin reset: re-enroll + confirm, then reset by email drops it */

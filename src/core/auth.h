@@ -65,7 +65,7 @@ int cel_auth_issue_session(const char *user_id, char *out_token, size_t token_si
  * Returns CEL_AUTH_OK / MFA_REQUIRED / INVALID (no/again untrusted account) / DBERR. */
 int cel_auth_oauth_login(const char *provider, const char *sub,
                          const char *email, bool email_verified, bool email_link_trusted,
-                         const char *provision_role,
+                         bool email_authority, const char *provision_role,
                          char *out_token, size_t token_size,
                          char *out_challenge, size_t challenge_size, cel_user_t *out_user);
 

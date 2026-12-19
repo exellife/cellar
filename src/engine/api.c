@@ -1321,8 +1321,11 @@ cel_api_result_t cel_api_sync_push(const cel_identity_t *who, const cJSON *req) 
         /* record the idempotency key in this txn so a retry of this mutation_id is a
          * no-op (rolls back with the batch on a later hard error, so it's re-tried). */
         if (mut_id) {
-            const char *stored = !conflict ? status
-                               : (incoming_wins ? "conflict:incoming" : "conflict:server");
+            /* the status actually returned, plus ":<winner>" when there was a conflict
+             * (a tombstone del can be status "applied" with conflict set) */
+            char stored[48];
+            if (conflict) snprintf(stored, sizeof stored, "%s:%s", status, incoming_wins ? "incoming" : "server");
+            else          snprintf(stored, sizeof stored, "%s", status);
             cel_sync_applied_put(c, mut_id, t->name, jid->valuestring, stored, out_rev);
         }
 
@@ -1931,6 +1934,11 @@ cel_api_result_t cel_api_oauth(const cJSON *req) {
      * NULL → cel_oauth_verify falls back to CEL_OAUTH_<provider>_CLIENT_ID. */
     char app_aud_buf[1024];
     const char *app_aud = cel_policy_oauth_client_id(provider->valuestring, app_aud_buf, sizeof app_aud_buf);
+    if (app_aud && !*app_aud) {   /* the bundle set _oauth.<p>.client_id but it's unusable */
+        LOG_ERROR("oauth: bundle _oauth.%s.client_id is set but unusable (type/empty/too long) — refusing",
+                  provider->valuestring);
+        return result_error(401, "invalid token");
+    }
     cel_oauth_claims_t claims;
     char verr[128] = {0};
     if (cel_oauth_verify(provider->valuestring, token->valuestring, app_aud, exp_nonce, &claims, verr, sizeof verr) != 0) {
@@ -1954,7 +1962,8 @@ cel_api_result_t cel_api_oauth(const cJSON *req) {
     char stoken[129], challenge[129];
     cel_user_t user;
     int rc = cel_auth_oauth_login(provider->valuestring, claims.sub, claims.email,
-                                  claims.email_verified, link_trusted, prole,
+                                  claims.email_verified, link_trusted,
+                                  cel_oauth_email_authority(provider->valuestring), prole,
                                   stoken, sizeof stoken, challenge, sizeof challenge, &user);
     if (rc == CEL_AUTH_MFA_REQUIRED) {
         /* Federated factor one passed; no session yet. Same flow as password login:

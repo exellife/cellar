@@ -40,6 +40,9 @@ export CEL_OAUTH_TEST_ISSUER="$ISS"
 # sign-in). The token's aud must be one of these; azp, if present, too.
 export CEL_OAUTH_TEST_CLIENT_ID="$AUD, test-ios,test-android"
 export CEL_OAUTH_TEST_JWKS="http://127.0.0.1:$JPORT/jwks.json"
+# The test provider stands in for google/apple: its email_verified=true may mark a
+# NEW account verified (G3). Without this a custom provider is not an authority.
+export CEL_OAUTH_TEST_EMAIL_AUTHORITY=1
 export CEL_OAUTH_TEST_TRUSTED_DOMAINS="test.local"   # H-3: only this domain may auto-link
 export CEL_MFA=optional                               # H-2: enable TOTP so OAuth honors it
 export CEL_POLICY_FILE="$DIR/config/policies.taxi.example.json"

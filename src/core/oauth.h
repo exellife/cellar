@@ -52,4 +52,9 @@ int cel_oauth_verify(const char *provider, const char *id_token,
  * never link). Prevents cross-provider account takeover by email (H-3). */
 bool cel_oauth_email_link_allowed(const char *provider, const char *email);
 
+/* True iff `provider`'s email_verified=true may mark a freshly provisioned account
+ * verified (G3): google and apple by default; others opt in with
+ * CEL_OAUTH_<NAME>_EMAIL_AUTHORITY=1. */
+bool cel_oauth_email_authority(const char *provider);
+
 #endif /* CEL_OAUTH_H */

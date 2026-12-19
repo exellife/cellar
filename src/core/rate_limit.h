@@ -29,7 +29,7 @@ void cel_ratelimit_destroy(cel_ratelimit_t *rl);
 bool cel_ratelimit_allow(cel_ratelimit_t *rl, const char *key);
 
 /* Number of keys currently tracked (diagnostics / tests). Bounded by the
- * limiter's internal cap: past it, new keys are not tracked. */
+ * limiter's internal cap: past it, the least-recently-used bucket is evicted. */
 long cel_ratelimit_size(cel_ratelimit_t *rl);
 
 #endif /* CEL_RATE_LIMIT_H */

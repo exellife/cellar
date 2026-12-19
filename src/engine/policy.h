@@ -117,9 +117,10 @@ int cel_policy_rpc_names(const char **out, int max);
 /* Per-app OAuth client id(s) (audience) for `provider`, from the thread-active
  * bundle's `_oauth`: { "google": { "client_id": "web-id" } }, a comma list
  * "web-id,ios-id", or an array ["web-id", "ios-id", "android-id"] (one product's
- * web + native clients). Written into `buf` as a comma list and returned; NULL
- * (buf "") when the bundle sets none or it wouldn't fit, so the caller falls back
- * to the process-wide CEL_OAUTH_<NAME>_CLIENT_ID. Only the public client id is
+ * web + native clients). Written into `buf` as a comma list and returned. NULL
+ * when the bundle sets no client_id (the caller falls back to the process-wide
+ * CEL_OAUTH_<NAME>_CLIENT_ID); "" when it sets one that can't be used (wrong
+ * type, empty, too long): the caller must refuse, never fall back. Only the public client id is
  * read here; SMTP/OAuth secrets never live in the bundle. */
 const char *cel_policy_oauth_client_id(const char *provider, char *buf, size_t n);
 

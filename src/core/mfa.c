@@ -4,7 +4,9 @@
 #include "app_db.h"
 #include "db_sqlite.h"
 #include "metrics.h"
+#include "rate_limit.h"
 #include "logger.h"
+#include <pthread.h>
 
 #include <sqlite3.h>
 #include <ctype.h>
@@ -209,14 +211,29 @@ static void mfa_record_success(sqlite3 *c, const char *user_id, long long step) 
     cel_db_exec(c, "UPDATE cel_mfa SET failed_attempts=0, locked_until=NULL WHERE user_id=?1", pr, 1);
 }
 
-/* Gate for a sensitive op by an enrolled user: refuse while locked; accept only a
- * fresh (non-replayed) TOTP code; count failures toward the lockout. */
+/* Per-user budget for codes on the bearer-token ops (disable / regenerate). Kept
+ * apart from the login lockout on purpose: these endpoints need only a session, so
+ * if their failures fed the login lockout, a stolen token could lock the real
+ * owner out of signing in (and out of revoking that token). 5 tries / 15 min. */
+#define MFA_OP_TRIES   5
+#define MFA_OP_WINDOW  900
+static cel_ratelimit_t *g_op_rl;
+static pthread_once_t   g_op_rl_once = PTHREAD_ONCE_INIT;
+static void op_rl_init(void) { g_op_rl = cel_ratelimit_create(MFA_OP_TRIES, MFA_OP_WINDOW); }
+
+/* Gate for a sensitive op by an enrolled user: refuse while login is locked out
+ * (the account is under attack) or past the per-user op budget; accept only a
+ * fresh (non-replayed) TOTP code. Failures spend the op budget only. */
 static int mfa_check_enrolled_code(sqlite3 *c, const char *user_id, const char *secret,
                                    const char *code) {
+    pthread_once(&g_op_rl_once, op_rl_init);
     if (mfa_locked(c, user_id)) return CEL_MFA_INVALID;
+    if (!cel_ratelimit_allow(g_op_rl, user_id)) return CEL_MFA_INVALID;
     long long step = fresh_totp_step(c, user_id, secret, code);
-    if (step < 0) { mfa_record_failure(c, user_id); return CEL_MFA_INVALID; }
-    mfa_record_success(c, user_id, step);
+    if (step < 0) return CEL_MFA_INVALID;
+    char sbuf[24]; snprintf(sbuf, sizeof sbuf, "%lld", step);   /* consume the step (single use) */
+    const char *ps[2] = { sbuf, user_id };
+    cel_db_exec(c, "UPDATE cel_mfa SET last_used_step=?1 WHERE user_id=?2", ps, 2);
     return CEL_MFA_OK;
 }
 

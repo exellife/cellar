@@ -346,7 +346,8 @@ if(CELLAR_BUILD_TESTS)
     add_executable(mfa_sqlite_test tests/mfa_sqlite_test.c
         src/core/mfa.c src/core/auth.c src/core/auth_schema.c src/core/app_db.c
         src/core/db_sqlite.c src/core/password.c src/core/session_cache.c
-        src/core/metrics.c src/core/totp.c src/core/session.c src/core/session_strategy.c)
+        src/core/metrics.c src/core/totp.c src/core/session.c src/core/session_strategy.c
+        src/core/rate_limit.c)
     target_include_directories(mfa_sqlite_test PRIVATE src/core src)
     target_link_libraries(mfa_sqlite_test SQLite::SQLite3 logger Threads::Threads
         ${SODIUM_LIB} ${UUID_LIB} OpenSSL::Crypto)
