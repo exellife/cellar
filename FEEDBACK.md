@@ -71,6 +71,20 @@ instead of working around it silently** — engine problems get fixed in the eng
      `POST /auth/...` on app B for a session;
   5. cert hot reload (SIGHUP) as a first step on TLS.
 - **filed:** 2026-12-19 by frontend
+- **status (2026-12-19, branch `provisioning`, `aff969b`):** asks **1–3 done**: `cellar create-app
+  <host> --admin <email> [--template <dir>] [--link] [--seed <json|->] [--email-verified]`. It does
+  provision, migrate, seed and register in one idempotent, all-or-nothing step:
+  - strict host check, with `CEL_PROVISION_DOMAIN` and a reserved-name list;
+  - a staging dir, then an atomic rename, with registration last;
+  - one JSON result line and distinct exit codes;
+  - a bundle create-app didn't make is refused.
+
+  Shared code: `--link` symlinks `hooks.lua`, `policies.json`, `public/` and `migrations/` to
+  one release dir. All of these work through the symlink: `public/` updates go live at once,
+  hooks and policies need a restart, migrations stay per app, and `export` archives the real
+  files. Seeding: a new `on_provision(args, who)` hook runs once as the new admin; raising or
+  returning `false` discards the app. Contract: `docs/provisioning.md`. **Still open:**
+  4 (one-time sign-in code across apps) and 5 (cert hot reload).
 
 ---
 
