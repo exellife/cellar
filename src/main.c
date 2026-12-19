@@ -58,6 +58,9 @@
 #include <sys/wait.h>
 #include <stdbool.h>
 #include <arpa/inet.h>   /* htons/htonl/ntohs/ntohl */
+#include <sys/socket.h>  /* getpeername (WS login throttle) */
+#include <ctype.h>
+#include <cjson/cJSON.h>
 
 /* ---- global state ---------------------------------------------------------- */
 static ws_server_t         *g_server     = NULL;
@@ -67,6 +70,7 @@ static cel_ratelimit_t     *g_auth_rl    = NULL;   /* auth-endpoint throttle */
 static cel_ratelimit_t     *g_api_rl     = NULL;   /* data-API throttle */
 static cel_ratelimit_t     *g_mail_rl    = NULL;   /* per-recipient outbound-mail throttle (auth mail) */
 static cel_ratelimit_t     *g_notif_rl   = NULL;   /* per-recipient notification-mail throttle (own bucket) */
+static bool                 g_trust_proxy = false; /* CEL_TRUST_PROXY: the WS peer is our proxy */
 
 /* ---- response helpers ------------------------------------------------------ */
 
@@ -198,6 +202,42 @@ static void metrics_gauges(cel_gauges_t *g) {
     g->active_connections     = portico_active_connections(g_server);
 }
 
+/* WS LOGIN throttle (review 2026-12 #2): the same g_auth_rl budget the HTTP auth
+ * routes spend, so a socket can't be used for unlimited password guessing (each
+ * attempt is a 64 MiB Argon2id). Two keys, both must allow:
+ *   - the peer IP, only when connections come straight from clients (behind a
+ *     proxy the peer is the proxy, and one shared bucket would lock everyone out;
+ *     portico doesn't carry the handshake's X-Real-IP to the WS layer);
+ *   - the target account (app host + lowercased email), always: caps guessing
+ *     against one account even behind a proxy or from many IPs. */
+static bool ws_login_allowed(int fd, const char *host, const void *payload, size_t len) {
+    if (!g_auth_rl) return true;
+    if (!g_trust_proxy) {
+        struct sockaddr_storage ss; socklen_t sl = sizeof ss;
+        char ip[INET6_ADDRSTRLEN] = "";
+        if (getpeername(fd, (struct sockaddr *)&ss, &sl) == 0) {
+            if (ss.ss_family == AF_INET)
+                inet_ntop(AF_INET, &((struct sockaddr_in *)&ss)->sin_addr, ip, sizeof ip);
+            else if (ss.ss_family == AF_INET6)
+                inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&ss)->sin6_addr, ip, sizeof ip);
+        }
+        if (ip[0] && !cel_ratelimit_allow(g_auth_rl, ip)) return false;
+    }
+    bool ok = true;
+    cJSON *req = cJSON_ParseWithLength((const char *)payload, len);
+    const cJSON *em = req ? cJSON_GetObjectItemCaseSensitive(req, "email") : NULL;
+    if (cJSON_IsString(em) && em->valuestring[0]) {
+        char key[512];
+        int n = snprintf(key, sizeof key, "acct:%s|", host ? host : "");
+        for (const char *p = em->valuestring; *p && n < (int)sizeof key - 1; p++)
+            key[n++] = (char)tolower((unsigned char)*p);
+        key[n < (int)sizeof key ? n : (int)sizeof key - 1] = '\0';
+        ok = cel_ratelimit_allow(g_auth_rl, key);
+    }
+    cJSON_Delete(req);
+    return ok;
+}
+
 static int on_binary_message(int fd, const void *data, size_t len, void *user_data) {
     /* user_data is the connection's Host header (set by portico at handshake). */
 
@@ -213,6 +253,13 @@ static int on_binary_message(int fd, const void *data, size_t len, void *user_da
         return -1;
     }
     uint16_t message_id = ntohs(msg->message_id);
+
+    if (msg->opcode == OP_LOGIN &&
+        !ws_login_allowed(fd, (const char *)user_data, msg->payload, payload_len)) {
+        static const char tmr[] = "{\"status\":\"error\",\"message\":\"too many requests\"}";
+        cel_send(fd, msg->opcode, CEL_FLAG_ERROR, message_id, tmr, sizeof tmr - 1);
+        return 0;
+    }
 
     opcode_context_t *ctx =
         opcode_context_create(msg->opcode, message_id, msg->payload, payload_len);
@@ -1184,6 +1231,7 @@ int main(int argc, char **argv) {
     /* Behind a reverse proxy you control, set CEL_TRUST_PROXY=1 so the client IP
      * (for rate limiting / audit) comes from X-Real-IP / X-Forwarded-For. */
     cfg.trust_proxy   = env_int("CEL_TRUST_PROXY", 0) != 0;
+    g_trust_proxy     = cfg.trust_proxy;
     bool tls_on       = cfg.tls_cert_file && cfg.tls_key_file;
 
     g_server = ws_server_create(&cfg);

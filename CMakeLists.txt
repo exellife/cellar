@@ -641,6 +641,10 @@ if(CELLAR_BUILD_TESTS)
         # cached on one app must be 401 on another. Boots two provisioned apps.
         add_test(NAME session_cache_scope
             COMMAND bash ${CMAKE_SOURCE_DIR}/tests/session_cache_scope_test.sh $<TARGET_FILE:cellar>)
+        # WS LOGIN rate limit (review 2026-12 #2): per-IP (direct) + per-account
+        # buckets on the auth limiter, in direct and CEL_TRUST_PROXY modes.
+        add_test(NAME ws_login_ratelimit
+            COMMAND bash ${CMAKE_SOURCE_DIR}/tests/ws_login_ratelimit_test.sh $<TARGET_FILE:cellar>)
         # WS keepalive: portico pings idle sockets + reaps silent peers, while
         # PONGing peers survive (CEL_WS_PING_INTERVAL=1 / CEL_WS_PONG_TIMEOUT=2).
         add_test(NAME ws_keepalive

@@ -362,7 +362,7 @@ bytes 8…  body     JSON (len bytes)
 
 | op | send | reply |
 |---|---|---|
-| `LOGIN` `0x10` | `{email, password}` | `{token, …}` (a normal session token) |
+| `LOGIN` `0x10` | `{email, password}` | `{token, …}` (a normal session token). Shares the HTTP auth rate limit (`CEL_AUTH_RATELIMIT`, per IP and per account): over it, an error frame `{status:"error", message:"too many requests"}` |
 | `SUBSCRIBE` `0x20` | `{token, table, key?: {column, value}}` | `{status:"ok"}` or a denial |
 | `CHANGE` `0x22` | — (server push) | `{table, op, row}` when a visible row changes |
 
