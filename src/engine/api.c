@@ -2043,6 +2043,34 @@ bool cel_api_rt_recheck_member(const cel_subscription_t *sub) {
                          sub->via_key, sub->user_id);
 }
 
+/* Publish-time session re-check (review 2026-12 #8): is the session that made this
+ * subscription still live, for the same active user and role? Runs on the
+ * publishing thread with the subscription's app bound. */
+bool cel_api_rt_session_valid(const cel_subscription_t *sub) {
+    app_db_t *app = app_db_current();
+    if (!app || !sub->session_hash[0]) return false;
+    sqlite3 *c = app_db_conn_acquire(app);
+    if (!c) return true;   /* transient: keep the sub, the next publish re-checks */
+    char nowbuf[24]; snprintf(nowbuf, sizeof nowbuf, "%ld", (long)time(NULL));
+    sqlite3_stmt *st = NULL;
+    bool ok = false, dberr = true;
+    if (sqlite3_prepare_v2(c,
+            "SELECT 1 FROM cel_sessions s JOIN cel_users u ON u.id = s.user_id "
+            "WHERE s.token=?1 AND s.expires_at > ?2 AND u.is_active=1 AND u.id=?3 AND u.role=?4",
+            -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, sub->session_hash, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 2, nowbuf, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 3, sub->user_id, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 4, sub->role, -1, SQLITE_TRANSIENT);
+        int rc = sqlite3_step(st);
+        ok = rc == SQLITE_ROW;
+        dberr = !(rc == SQLITE_ROW || rc == SQLITE_DONE);
+    }
+    sqlite3_finalize(st);
+    app_db_conn_release(app, c);
+    return ok || dberr;   /* a db error is not a revocation */
+}
+
 /* The on_realtime() delivery filter (registered with cel_realtime_set_filter).
  * Runs on the publishing app's worker thread, which has the app bound, so it
  * reaches that app's hooks. on_realtime is a PURE filter: no db is bound (a

@@ -60,7 +60,18 @@ typedef struct {
     char via_key[CEL_RT_VALUE];   /* the ref value subscribed to (e.g. conversation id) */
     char user_id[CEL_RT_VALUE];   /* the subscriber's user id (set for every sub) */
     char role[CEL_RT_IDENT];      /* the subscriber's role (passed to on_realtime) */
+    /* Session re-check (review 2026-12 #8): the hash of the session token that
+     * subscribed, the revocation generation it was last verified at, and when.
+     * Publish re-verifies the session when the generation moved (a logout,
+     * deactivation, password change, ... happened somewhere) or the check is
+     * older than CEL_RT_RECHECK_SECS, and drops the subscription if it's gone.
+     * Empty session_hash = not checked (internal/tests). */
+    char          session_hash[65];
+    unsigned long auth_gen;
+    long          auth_checked;
 } cel_subscription_t;
+
+#define CEL_RT_RECHECK_SECS 300
 
 /* The transport push: deliver a framed CHANGE carrying `json` to connection fd. */
 typedef void (*cel_rt_send_fn)(int fd, const char *json, size_t len);
@@ -73,7 +84,15 @@ typedef bool (*cel_rt_member_fn)(const cel_subscription_t *sub);
 typedef bool (*cel_rt_filter_fn)(const cel_subscription_t *sub, const char *table,
                                  const char *op, const cJSON *row);
 
+/* Session re-check: true iff the subscriber's session (sub->session_hash) is still
+ * valid for sub->user_id / sub->role. `gen` returns the current revocation
+ * generation. Runs on the publishing thread with the app bound, outside the lock. */
+typedef bool (*cel_rt_session_fn)(const cel_subscription_t *sub);
+typedef unsigned long (*cel_rt_gen_fn)(void);
+
 void cel_realtime_init(cel_rt_send_fn send, cel_rt_member_fn member);
+/* Install the session re-check (NULL disables it). */
+void cel_realtime_set_session_check(cel_rt_session_fn check, cel_rt_gen_fn gen);
 /* Install (or clear, with NULL) the delivery filter applied to every matched
  * subscriber after the predicate + membership checks. */
 void cel_realtime_set_filter(cel_rt_filter_fn filter);

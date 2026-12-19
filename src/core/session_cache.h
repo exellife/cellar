@@ -42,4 +42,9 @@ void cel_session_cache_evict(const char *scope, const char *thash);
  * revocation clears everything; the cache stays enabled and refills on demand). */
 void cel_session_cache_clear(void);
 
+/* Revocation generation: bumped by every evict / clear (logout, deactivation,
+ * password change, MFA reset, bulk revoke, ...). Long-lived consumers (realtime
+ * subscriptions) re-verify their session when it moves. */
+unsigned long cel_session_revocation_gen(void);
+
 #endif /* CEL_SESSION_CACHE_H */

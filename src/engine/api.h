@@ -150,6 +150,9 @@ bool cel_api_rt_recheck_member(const cel_subscription_t *sub);
 
 /* The on_realtime() per-subscriber delivery filter. Register with
  * cel_realtime_set_filter. Returns true to deliver this change to this subscriber. */
+/* Realtime session re-check (cel_realtime_set_session_check): the subscription's
+ * session is still valid for its user + role. */
+bool cel_api_rt_session_valid(const cel_subscription_t *sub);
 bool cel_api_rt_filter(const cel_subscription_t *sub, const char *table,
                        const char *op, const cJSON *row);
 

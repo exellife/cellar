@@ -1202,6 +1202,7 @@ int main(int argc, char **argv) {
 
     cel_realtime_init(rt_push, cel_api_rt_recheck_member);   /* push framer + VIA re-authz (M-5) */
     cel_realtime_set_filter(cel_api_rt_filter);              /* the on_realtime() delivery hook */
+    cel_realtime_set_session_check(cel_api_rt_session_valid, cel_session_revocation_gen);  /* drop revoked subs (#8) */
 
     /* WebSocket listener. */
     ws_config_t cfg = {0};

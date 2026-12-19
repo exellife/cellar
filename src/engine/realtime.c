@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* A single mutex-guarded linked list of subscriptions. Subscribe/unsubscribe run
  * on WS handler threads; publish runs on write (DB-pool) threads — hence the lock.
@@ -23,12 +24,18 @@ static atomic_int       g_count  = 0;
 static cel_rt_send_fn   g_send   = NULL;
 static cel_rt_member_fn g_member = NULL;
 static cel_rt_filter_fn g_filter = NULL;
+static cel_rt_session_fn g_session_check = NULL;
+static cel_rt_gen_fn     g_gen = NULL;
 
 void cel_realtime_init(cel_rt_send_fn send, cel_rt_member_fn member) {
     g_send = send; g_member = member;
 }
 
 void cel_realtime_set_filter(cel_rt_filter_fn filter) { g_filter = filter; }
+
+void cel_realtime_set_session_check(cel_rt_session_fn check, cel_rt_gen_fn gen) {
+    g_session_check = check; g_gen = gen;
+}
 
 void cel_realtime_cleanup(void) {
     pthread_mutex_lock(&g_lock);
@@ -157,13 +164,48 @@ void cel_realtime_publish(const void *app, const char *table, const char *op, co
     if (!json) { free(cand); return; }
     size_t len = strlen(json);
 
+    /* Session re-check results, applied to the registry after the loop. */
+    enum { RT_KEEP = 0, RT_REFRESH, RT_DROP };
+    int *verdict = calloc((size_t)nc, sizeof *verdict);
+    unsigned long gen_now = (g_session_check && g_gen) ? g_gen() : 0;
+    long now = (long)time(NULL);
+
     for (int i = 0; i < nc; i++) {
         const cel_subscription_t *s = &cand[i].sub;
+        /* Session still valid? Re-verify only when something was revoked since the
+         * last check (generation moved) or the check is stale; a dead session drops
+         * the subscription instead of streaming to a logged-out socket (#8). */
+        if (g_session_check && s->session_hash[0] &&
+            (s->auth_gen != gen_now || now >= s->auth_checked + CEL_RT_RECHECK_SECS)) {
+            if (!g_session_check(s)) { if (verdict) verdict[i] = RT_DROP; continue; }
+            if (verdict) verdict[i] = RT_REFRESH;
+        }
         /* VIA: re-verify membership (M-5); fail closed if no member callback. */
         if (s->via && !(g_member && g_member(s))) continue;
         /* on_realtime: an optional per-subscriber delivery filter (the hook). */
         if (g_filter && !g_filter(s, table, op, row)) continue;
         g_send(cand[i].fd, json, len);
+    }
+
+    /* Apply the re-check verdicts. Match on (fd, table, session) so a subscription
+     * replaced meanwhile (re-subscribe with another session) isn't touched. */
+    if (verdict) {
+        int removed = 0;
+        pthread_mutex_lock(&g_lock);
+        for (int i = 0; i < nc; i++) {
+            if (verdict[i] == RT_KEEP) continue;
+            for (rt_node_t **pp = &g_list; *pp; pp = &(*pp)->next) {
+                rt_node_t *n = *pp;
+                if (n->fd != cand[i].fd || strcmp(n->sub.table, cand[i].sub.table) != 0 ||
+                    strcmp(n->sub.session_hash, cand[i].sub.session_hash) != 0) continue;
+                if (verdict[i] == RT_DROP) { *pp = n->next; free(n); removed++; }
+                else { n->sub.auth_gen = gen_now; n->sub.auth_checked = now; }
+                break;
+            }
+        }
+        pthread_mutex_unlock(&g_lock);
+        if (removed) atomic_fetch_sub(&g_count, removed);
+        free(verdict);
     }
     free(json);
     free(cand);

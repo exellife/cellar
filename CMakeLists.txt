@@ -654,6 +654,11 @@ if(CELLAR_BUILD_TESTS)
         # realtime subscribe honour a table-level list deny like a direct list.
         add_test(NAME authz_read_paths
             COMMAND bash ${CMAKE_SOURCE_DIR}/tests/authz_read_paths_test.sh $<TARGET_FILE:cellar>)
+        # Realtime subscriptions die with their session (review 2026-12 #8): after a
+        # logout / password change the socket stops receiving CHANGE frames.
+        add_test(NAME rt_revoke
+            COMMAND ${PYTHON3} ${CMAKE_SOURCE_DIR}/tests/run_with_server.py
+                    $<TARGET_FILE:cellar> ${CMAKE_SOURCE_DIR}/tests/rt_revoke_test.py)
         # WS keepalive: portico pings idle sockets + reaps silent peers, while
         # PONGing peers survive (CEL_WS_PING_INTERVAL=1 / CEL_WS_PONG_TIMEOUT=2).
         add_test(NAME ws_keepalive

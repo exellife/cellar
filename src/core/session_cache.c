@@ -2,6 +2,7 @@
 #include "metrics.h"
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +27,9 @@ static sc_node_t      *g_buckets[NBUCKETS];
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int             g_ttl  = 0;     /* <=0 => disabled */
 static long            g_count = 0;
+static atomic_ulong    g_revocations = 0;   /* bumped on every evict/clear, even when disabled */
+
+unsigned long cel_session_revocation_gen(void) { return atomic_load(&g_revocations); }
 
 static unsigned bucket_of(const char *scope, const char *t) {
     unsigned h = 2166136261u;          /* FNV-1a over scope '\0' hash */
@@ -56,7 +60,7 @@ void cel_session_cache_cleanup(void) {
     pthread_mutex_unlock(&g_lock);
 }
 
-void cel_session_cache_clear(void) { cel_session_cache_cleanup(); }
+void cel_session_cache_clear(void) { atomic_fetch_add(&g_revocations, 1); cel_session_cache_cleanup(); }
 
 bool cel_session_cache_get(const char *scope, const char *thash, cel_user_t *user) {
     if (g_ttl <= 0 || !key_ok(scope, thash)) return false;
@@ -115,6 +119,7 @@ void cel_session_cache_put(const char *scope, const char *thash, const cel_user_
 }
 
 void cel_session_cache_evict(const char *scope, const char *thash) {
+    atomic_fetch_add(&g_revocations, 1);
     if (!key_ok(scope, thash)) return;
     unsigned b = bucket_of(scope, thash);
     pthread_mutex_lock(&g_lock);
