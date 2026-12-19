@@ -239,6 +239,16 @@ be one of them (Google native sign-in with `serverClientId` sends `aud` = web id
 `azp` = the iOS/Android id). Matching is exact per id. `CEL_OAUTH_<NAME>_CLIENT_ID` takes
 the same comma-separated list.
 
+**Replay protection (nonce).** A client can ask cellar for a nonce first:
+`POST /auth/oauth/nonce` → `{nonce, expires_in: 600}`. It's random, bound to this app and
+single-use. Put it in the provider sign-in request (so the provider copies it into the ID
+token), then send it along: `POST /auth/oauth {provider, id_token, nonce}`. cellar checks
+that this app minted it, that it's unused, and that the token's `nonce` claim matches.
+That stops an ID token seen by one app (or used once) from being replayed. A nonce cellar
+didn't mint is refused. To make it mandatory set `"_oauth": { "require_nonce": true, … }`
+(or `CEL_OAUTH_REQUIRE_NONCE=1` process-wide); leave it off only for a client SDK that can't
+pass a nonce.
+
 How it resolves (per provider):
 - **Bundle `_oauth.<provider>.client_id` set** → the ID token's `aud` must match **that** client id (or one of that list).
 - **Not set** → falls back to the process-wide `CEL_OAUTH_<NAME>_CLIENT_ID` (the umbrella default).

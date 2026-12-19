@@ -224,7 +224,16 @@ def main():
     s, _ = oauth("test", mint("oidc|x", NEW_EMAIL, nonce="server-A"), nonce="server-B")
     chk("nonce mismatch -> 401 (M-6)", s == 401, f"status={s}")
     s, b = oauth("test", mint("oidc|link-1", LINK_EMAIL, nonce="server-A"), nonce="server-A")
-    chk("nonce match -> 200 (M-6)", s == 200 and bool((b or {}).get("token")), f"status={s}")
+    chk("client-chosen nonce (not minted) -> 401 (#10)", s == 401, f"status={s}")
+    # review 2026-12 #10: a server-minted nonce works once; a replay is refused.
+    s, nb = req("POST", "/auth/oauth/nonce", {})
+    n1 = (nb or {}).get("nonce")
+    chk("mint nonce -> 200", s == 200 and bool(n1), f"status={s} body={nb}")
+    tokn = mint("oidc|link-1", LINK_EMAIL, nonce=n1)
+    s, b = oauth("test", tokn, nonce=n1)
+    chk("minted nonce match -> 200", s == 200 and bool((b or {}).get("token")), f"status={s}")
+    s, _ = oauth("test", tokn, nonce=n1)
+    chk("same token + nonce replayed -> 401", s == 401, f"status={s}")
 
     # ---- L-6: an undersized RSA JWKS key is rejected for RS256 ----
     weak_key = os.environ.get("CEL_OAUTH_WEAK_KEY")

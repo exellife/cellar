@@ -65,6 +65,9 @@ cel_api_result_t cel_api_mfa_recovery(const cel_identity_t *who, const cJSON *re
 /* Federated sign-in (OIDC, "Option B"): the client passes an ID token it obtained
  * from the provider; cellar verifies it and find-or-links the identity.
  *   oauth : { provider, id_token }  -> 200 {token, user} / 401 (bad token) / 403   */
+/* POST /auth/oauth/nonce: a server-minted, single-use, per-app nonce (10 min) for
+ * the client to put in its provider sign-in request and send back to /auth/oauth. */
+cel_api_result_t cel_api_oauth_nonce(void);
 cel_api_result_t cel_api_oauth(const cJSON *req);
 
 /* Password reset (emailed, single-use token; builds on the mailer). forgot always

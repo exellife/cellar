@@ -246,6 +246,16 @@ const char *cel_policy_oauth_client_id(const char *provider, char *buf, size_t n
     return buf;   /* wrong type: set but unusable */
 }
 
+/* `_oauth.require_nonce: true` (or CEL_OAUTH_REQUIRE_NONCE=1): /auth/oauth refuses a
+ * sign-in without a server-minted nonce. */
+bool cel_policy_oauth_require_nonce(void) {
+    const char *env = getenv("CEL_OAUTH_REQUIRE_NONCE");
+    if (env && !strcmp(env, "1")) return true;
+    if (!active()) return false;
+    const cJSON *oauth = cJSON_GetObjectItemCaseSensitive(active(), "_oauth");
+    return cJSON_IsObject(oauth) && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(oauth, "require_nonce"));
+}
+
 /* Password self-registration switch (G2): `"_signup": { "password": false }` turns
  * off POST /auth/register while OAuth still auto-provisions with the same
  * self_register role. Default (absent / anything but false) = enabled. */

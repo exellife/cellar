@@ -127,6 +127,9 @@ const char *cel_policy_oauth_client_id(const char *provider, char *buf, size_t n
 /* False when the bundle sets "_signup": { "password": false }: POST /auth/register
  * is refused (403) while OAuth sign-in still provisions new users. */
 bool cel_policy_password_signup_enabled(void);
+/* True when sign-in must carry a server-minted nonce (_oauth.require_nonce, or
+ * CEL_OAUTH_REQUIRE_NONCE=1). */
+bool cel_policy_oauth_require_nonce(void);
 
 /* Per-app email From address / display name, from the thread-active bundle's
  * `_mail` (e.g. { "from": "no-reply@app.com", "from_name": "App" }). Each returns

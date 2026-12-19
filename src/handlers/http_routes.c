@@ -355,6 +355,15 @@ static int route(const portico_request_t *req, portico_response_t *res) {
 
     /* POST /auth/oauth — federated sign-in: verify a provider ID token, find/link
      * the identity, issue a session (public; throttled like login). */
+    /* POST /auth/oauth/nonce — a single-use, per-app nonce for an OAuth sign-in */
+    if (portico_req_method_is(req, "POST") && portico_req_path_is(req, "/auth/oauth/nonce")) {
+        if (!cel_ratelimit_allow(g_auth_rl, portico_req_client_ip(req))) {
+            cel_metric_inc(CEL_M_RATELIMITED);
+            return send_error(res, 429, "too many requests");
+        }
+        return send_api(res, cel_api_oauth_nonce());
+    }
+
     if (portico_req_method_is(req, "POST") && portico_req_path_is(req, "/auth/oauth")) {
         if (!cel_ratelimit_allow(g_auth_rl, portico_req_client_ip(req))) {
             cel_metric_inc(CEL_M_RATELIMITED);

@@ -17,6 +17,9 @@
 #include "core/metrics.h"
 #include "logger.h"
 
+#include "core/password.h"   /* cel_random_token_hex, cel_token_hash (OAuth nonces) */
+#include <pthread.h>
+#include <time.h>
 #include <sqlite3.h>
 #include <ctype.h>
 #include <stdlib.h>
@@ -1920,6 +1923,96 @@ cel_api_result_t cel_api_push_list(const cel_identity_t *who) {
     return r;
 }
 
+/* ---- server-minted OAuth nonces (review 2026-12 #10) ----------------------------
+ * A client-chosen nonce proves nothing: a replayed ID token arrives with its own
+ * nonce. POST /auth/oauth/nonce mints one here — random, stored as its hash,
+ * scoped to the app (db path), single use, 10 min TTL; /auth/oauth consumes it, so
+ * a token minted for app A's sign-in (or used once) can't be replayed. In memory:
+ * a restart only voids pending sign-ins. Bounded; minting fails closed when full. */
+#define NONCE_TTL      600
+#define NONCE_MAX      50000
+#define NONCE_BUCKETS  1024
+typedef struct nonce_node {
+    char hash[65];
+    char *scope;
+    time_t expires;
+    struct nonce_node *next;
+} nonce_node_t;
+static nonce_node_t   *g_nonces[NONCE_BUCKETS];
+static long            g_nonce_count = 0;
+static time_t          g_nonce_swept = 0;
+static pthread_mutex_t g_nonce_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static unsigned nonce_bucket(const char *h) {
+    unsigned v = 2166136261u;
+    for (const char *p = h; *p; p++) { v ^= (unsigned char)*p; v *= 16777619u; }
+    return v & (NONCE_BUCKETS - 1);
+}
+
+/* Caller holds the lock. */
+static void nonce_sweep(time_t now) {
+    for (int i = 0; i < NONCE_BUCKETS; i++)
+        for (nonce_node_t **pp = &g_nonces[i]; *pp; ) {
+            nonce_node_t *n = *pp;
+            if (n->expires <= now) { *pp = n->next; free(n->scope); free(n); g_nonce_count--; }
+            else pp = &n->next;
+        }
+}
+
+static int oauth_nonce_mint(const char *scope, char *out, size_t n) {
+    if (!scope || cel_random_token_hex(out, n, 16) != 0) return -1;
+    char h[65];
+    if (cel_token_hash(out, h, sizeof h) != 0) return -1;
+    time_t now = time(NULL);
+    pthread_mutex_lock(&g_nonce_lock);
+    if (g_nonce_count >= NONCE_MAX && now != g_nonce_swept) { g_nonce_swept = now; nonce_sweep(now); }
+    nonce_node_t *e = g_nonce_count < NONCE_MAX ? calloc(1, sizeof *e) : NULL;
+    if (e && !(e->scope = strdup(scope))) { free(e); e = NULL; }
+    if (e) {
+        snprintf(e->hash, sizeof e->hash, "%s", h);
+        e->expires = now + NONCE_TTL;
+        unsigned b = nonce_bucket(h);
+        e->next = g_nonces[b]; g_nonces[b] = e; g_nonce_count++;
+    }
+    pthread_mutex_unlock(&g_nonce_lock);
+    return e ? 0 : -1;
+}
+
+/* True iff `nonce` was minted for `scope`, is unexpired and unused; consumes it. */
+static bool oauth_nonce_consume(const char *scope, const char *nonce) {
+    char h[65];
+    if (!scope || !nonce || !*nonce || cel_token_hash(nonce, h, sizeof h) != 0) return false;
+    time_t now = time(NULL);
+    bool ok = false;
+    pthread_mutex_lock(&g_nonce_lock);
+    for (nonce_node_t **pp = &g_nonces[nonce_bucket(h)]; *pp; pp = &(*pp)->next) {
+        nonce_node_t *e = *pp;
+        if (strcmp(e->hash, h) != 0 || strcmp(e->scope, scope) != 0) continue;
+        ok = e->expires > now;
+        *pp = e->next; free(e->scope); free(e); g_nonce_count--;   /* single use either way */
+        break;
+    }
+    pthread_mutex_unlock(&g_nonce_lock);
+    return ok;
+}
+
+static const char *oauth_nonce_scope(void) {
+    app_db_t *app = app_db_current();
+    return app ? app_db_path(app) : NULL;
+}
+
+cel_api_result_t cel_api_oauth_nonce(void) {
+    char nonce[40];
+    if (oauth_nonce_mint(oauth_nonce_scope(), nonce, sizeof nonce) != 0)
+        return result_error(503, "try again later");
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "status", "ok");
+    cJSON_AddStringToObject(o, "nonce", nonce);
+    cJSON_AddNumberToObject(o, "expires_in", NONCE_TTL);
+    cel_api_result_t r = { o, 200 };
+    return r;
+}
+
 cel_api_result_t cel_api_oauth(const cJSON *req) {
     const cJSON *provider = cJSON_GetObjectItemCaseSensitive(req, "provider");
     const cJSON *token    = cJSON_GetObjectItemCaseSensitive(req, "id_token");
@@ -1929,7 +2022,15 @@ cel_api_result_t cel_api_oauth(const cJSON *req) {
     /* Verify the ID token (signature + iss/aud/azp/exp/iat, optional nonce) before
      * trusting any claim. A client doing the nonce dance passes the nonce it minted. */
     const cJSON *nonce = cJSON_GetObjectItemCaseSensitive(req, "nonce");
-    const char *exp_nonce = cJSON_IsString(nonce) ? nonce->valuestring : NULL;
+    const char *exp_nonce = cJSON_IsString(nonce) && nonce->valuestring[0] ? nonce->valuestring : NULL;
+    /* A nonce, when given, must be one this app minted (POST /auth/oauth/nonce) and
+     * not yet used; the token's nonce claim must then equal it (checked in verify).
+     * Required when the bundle sets _oauth.require_nonce or CEL_OAUTH_REQUIRE_NONCE=1. */
+    if (exp_nonce && !oauth_nonce_consume(oauth_nonce_scope(), exp_nonce)) {
+        LOG_WARN("oauth: unknown, expired or reused nonce");
+        return result_error(401, "invalid token");
+    }
+    if (!exp_nonce && cel_policy_oauth_require_nonce()) return result_error(401, "nonce required");
     /* Per-app OAuth client id (bundle `_oauth`) overrides the process-wide default;
      * NULL → cel_oauth_verify falls back to CEL_OAUTH_<provider>_CLIENT_ID. */
     char app_aud_buf[1024];
