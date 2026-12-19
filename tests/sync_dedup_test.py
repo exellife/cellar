@@ -79,6 +79,21 @@ def main():
     bname2, brev2 = peek("SELECT name, rev FROM items WHERE id='y'")
     chk("B's update SURVIVES A's retry (no lost update)", bname2 == "B" and brev2 == brev, f"name={bname2} rev={brev2}")
 
+    # ---- a deduped retry of a CONFLICT keeps the winner (FEEDBACK) ----
+    push(tok, [{"op": "put", "table": "items", "id": "w", "mutation_id": "Mw0", "values": {"name": "w0"}}])
+    wrev = peek("SELECT rev FROM items WHERE id='w'")[0]
+    push(tok, [{"op": "put", "table": "items", "id": "w", "mutation_id": "Mw1", "base_rev": wrev, "values": {"name": "w1"}}])
+    stale = [{"op": "put", "table": "items", "id": "w", "mutation_id": "Mw-stale", "base_rev": wrev, "values": {"name": "w-stale"}}]
+    s, b = push(tok, stale)                         # base_rev is behind -> conflict
+    c1 = b["results"][0]
+    chk("stale push resolves as a conflict with a winner",
+        c1.get("status") == "conflict" and c1.get("winner") in ("incoming", "server"), str(c1))
+    s, b = push(tok, stale)                         # same mutation_id again
+    c2 = b["results"][0]
+    chk("deduped conflict retry carries the same winner",
+        c2.get("deduped") is True and c2.get("status") == "conflict" and c2.get("winner") == c1.get("winner")
+        and c2.get("rev") == c1.get("rev"), str(c2))
+
     # ---- a mutation WITHOUT mutation_id is not deduped (back-compat) ----
     push(tok, [{"op": "put", "table": "items", "id": "z", "values": {"name": "z0"}}])
     zrev = peek("SELECT rev FROM items WHERE id='z'")[0]

@@ -1220,9 +1220,15 @@ cel_api_result_t cel_api_sync_push(const cel_identity_t *who, const cJSON *req) 
             char dstatus[24] = {0}; long long drev = 0;
             if (cel_sync_applied_get(c, mut_id, jtab->valuestring, jid->valuestring,
                                      dstatus, sizeof dstatus, &drev) == 1) {
+                /* A conflict is stored as "conflict:<winner>" so the replay carries
+                 * the same who-won signal as the first response (FEEDBACK). */
+                char *colon = strchr(dstatus, ':');
+                const char *dwinner = NULL;
+                if (colon) { *colon = '\0'; dwinner = colon + 1; }
                 cJSON *r = cJSON_CreateObject();
                 cJSON_AddItemReferenceToObject(r, "id", (cJSON *)jid);
                 cJSON_AddStringToObject(r, "status", dstatus[0] ? dstatus : "applied");
+                if (dwinner && *dwinner) cJSON_AddStringToObject(r, "winner", dwinner);
                 cJSON_AddNumberToObject(r, "rev", (double)drev);
                 cJSON_AddBoolToObject(r, "deduped", 1);
                 cJSON_AddItemToArray(results, r);
@@ -1310,7 +1316,11 @@ cel_api_result_t cel_api_sync_push(const cel_identity_t *who, const cJSON *req) 
 
         /* record the idempotency key in this txn so a retry of this mutation_id is a
          * no-op (rolls back with the batch on a later hard error, so it's re-tried). */
-        if (mut_id) cel_sync_applied_put(c, mut_id, t->name, jid->valuestring, status, out_rev);
+        if (mut_id) {
+            const char *stored = !conflict ? status
+                               : (incoming_wins ? "conflict:incoming" : "conflict:server");
+            cel_sync_applied_put(c, mut_id, t->name, jid->valuestring, stored, out_rev);
+        }
 
         cJSON *r = cJSON_CreateObject();
         cJSON_AddItemReferenceToObject(r, "id", (cJSON *)jid);
