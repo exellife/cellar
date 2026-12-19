@@ -38,7 +38,39 @@ instead of working around it silently** — engine problems get fixed in the eng
 
 ## Open
 
-_(none)_
+### [OPEN] Automated provisioning: create an app at runtime (sign-up → a new subdomain app)
+- **kind:** gap
+- **severity:** medium (blocks self-service sign-up; manual provisioning works)
+- **what I was doing:** designing a "platform" app where a business signs up, answers a short setup quiz,
+  and gets its own app at `<name>.<domain>` (one bundle per business, same base code for all —
+  `front-ends/apps/inventory-base/design.md` §4–§6).
+- **expected:** a trusted, scriptable way to go from "sign-up row" to "live app, owner signed in", with no
+  shell steps by hand and no restart.
+- **actual:** the pieces exist but only as one-shot CLI commands run by an operator:
+  `cellar provision <host> <email> <pw>` (dir + db + admin; registers in `CEL_CONTROL_DB` if set),
+  `cellar migrate`, `suspend` / `resume`. Lazy app-open means a new app is live at once (good). Missing:
+  - **No programmatic provision.** A bundle's hooks can't create a directory or run `provision`, so a
+    platform app can't do it itself; today it needs an outside process that shells out to the CLI.
+  - **Bundle code per app is a copy.** Each app has its own `hooks.lua` / `policies.json` / `public/`, so a
+    release to N same-code apps = N copies. Question: does the engine follow symlinks for these (one shared
+    release dir), and is that supported?
+  - **No seeding step.** After `migrate`, the new app needs its initial data from the quiz (settings,
+    locations, …); there's no hook that runs once on provision.
+  - **No sign-in handoff between apps.** The person signs up on the platform app, but users are per app, so
+    landing in the new app signed in needs something like a one-time login code minted by a trusted caller.
+  - **TLS:** one static cert, no SNI, no ACME, renewal = restart (already in cellar-design §3.1 backlog).
+    `portico-rs` (`portico-core`: SNI, hot reload, ACME) covers these if cellar moves onto it.
+- **ask (any subset, in this order):**
+  1. a trusted provisioning entry point — a platform-admin rpc / control-plane call, or a documented
+     provisioner contract for an outside process (provision + migrate + register as one step, idempotent,
+     cleans up on failure, strict host validation + a reserved-names list);
+  2. shared bundle code across apps (symlinked or a `CEL_BUNDLE_CODE_DIR`-style release dir), with
+     migrations still per app;
+  3. an `on_provision(args)` hook (runs once, as the new app's admin) for seeding;
+  4. a one-time sign-in code: minted by a trusted caller for a user of app B, exchanged at
+     `POST /auth/...` on app B for a session;
+  5. cert hot reload (SIGHUP) as a first step on TLS.
+- **filed:** 2026-12-19 by frontend
 
 ---
 
