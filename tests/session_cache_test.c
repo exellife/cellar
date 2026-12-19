@@ -31,41 +31,53 @@ int main(void) {
     /* ---- disabled (ttl<=0): always a miss, put is inert ---- */
     cel_session_cache_init(0);
     cel_user_t a = mkuser("u1", "editor");
-    cel_session_cache_put("tok1", &a);
-    chk("disabled -> miss", !cel_session_cache_get("tok1", &out));
+    cel_session_cache_put("appA", "tok1", &a);
+    chk("disabled -> miss", !cel_session_cache_get("appA", "tok1", &out));
 
     /* ---- enabled: put then hit, with the stored identity ---- */
     cel_session_cache_init(60);
-    cel_session_cache_put("tok1", &a);
-    chk("hit after put", cel_session_cache_get("tok1", &out));
+    cel_session_cache_put("appA", "tok1", &a);
+    chk("hit after put", cel_session_cache_get("appA", "tok1", &out));
     chk("hit carries id", !strcmp(out.id, "u1") && !strcmp(out.role, "editor"));
-    chk("unknown token miss", !cel_session_cache_get("nope", &out));
+    chk("unknown token miss", !cel_session_cache_get("appA", "nope", &out));
 
     /* ---- refresh replaces the stored identity (e.g. role change on re-verify) ---- */
     cel_user_t a2 = mkuser("u1", "admin");
-    cel_session_cache_put("tok1", &a2);
-    chk("refresh updates role", cel_session_cache_get("tok1", &out) && !strcmp(out.role, "admin"));
+    cel_session_cache_put("appA", "tok1", &a2);
+    chk("refresh updates role", cel_session_cache_get("appA", "tok1", &out) && !strcmp(out.role, "admin"));
+
+    /* ---- app-scoped: a token cached for app A is a miss on app B (review #1) ---- */
+    chk("other app -> miss", !cel_session_cache_get("appB", "tok1", &out));
+    cel_user_t bu = mkuser("u9", "viewer");
+    cel_session_cache_put("appB", "tok1", &bu);
+    chk("same hash, two apps, two users",
+        cel_session_cache_get("appA", "tok1", &out) && !strcmp(out.id, "u1") &&
+        cel_session_cache_get("appB", "tok1", &out) && !strcmp(out.id, "u9"));
+    cel_session_cache_evict("appB", "tok1");
+    chk("evict B leaves A", cel_session_cache_get("appA", "tok1", &out) &&
+        !cel_session_cache_get("appB", "tok1", &out));
+    chk("NULL scope -> miss", !cel_session_cache_get(NULL, "tok1", &out));
 
     /* ---- evict (logout) drops it immediately ---- */
-    cel_session_cache_evict("tok1");
-    chk("evicted -> miss", !cel_session_cache_get("tok1", &out));
+    cel_session_cache_evict("appA", "tok1");
+    chk("evicted -> miss", !cel_session_cache_get("appA", "tok1", &out));
 
     /* ---- many entries coexist ---- */
     for (int i = 0; i < 1000; i++) {
         char t[32]; snprintf(t, sizeof t, "tok-%d", i);
         cel_user_t u = mkuser(t, "viewer");
-        cel_session_cache_put(t, &u);
+        cel_session_cache_put("appA", t, &u);
     }
-    chk("entry 0 present",   cel_session_cache_get("tok-0", &out));
-    chk("entry 999 present", cel_session_cache_get("tok-999", &out));
+    chk("entry 0 present",   cel_session_cache_get("appA", "tok-0", &out));
+    chk("entry 999 present", cel_session_cache_get("appA", "tok-999", &out));
 
     /* ---- TTL expiry: a 1s TTL entry is gone after >1s ---- */
     cel_session_cache_init(1);
     cel_user_t b = mkuser("u2", "viewer");
-    cel_session_cache_put("ttltok", &b);
-    chk("fresh -> hit", cel_session_cache_get("ttltok", &out));
+    cel_session_cache_put("appA", "ttltok", &b);
+    chk("fresh -> hit", cel_session_cache_get("appA", "ttltok", &out));
     sleep(2);
-    chk("expired -> miss", !cel_session_cache_get("ttltok", &out));
+    chk("expired -> miss", !cel_session_cache_get("appA", "ttltok", &out));
 
     cel_session_cache_cleanup();
     printf(failures ? "\nFAILED (%d)\n" : "\nALL PASS\n", failures);

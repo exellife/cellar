@@ -637,6 +637,10 @@ if(CELLAR_BUILD_TESTS)
             add_test(NAME tls_sigpipe
                 COMMAND bash ${CMAKE_SOURCE_DIR}/tests/tls_sigpipe_test.sh $<TARGET_FILE:cellar>)
         endif()
+        # Session cache app scoping (review 2026-12 #1): with the cache on, a token
+        # cached on one app must be 401 on another. Boots two provisioned apps.
+        add_test(NAME session_cache_scope
+            COMMAND bash ${CMAKE_SOURCE_DIR}/tests/session_cache_scope_test.sh $<TARGET_FILE:cellar>)
         # WS keepalive: portico pings idle sockets + reaps silent peers, while
         # PONGing peers survive (CEL_WS_PING_INTERVAL=1 / CEL_WS_PONG_TIMEOUT=2).
         add_test(NAME ws_keepalive

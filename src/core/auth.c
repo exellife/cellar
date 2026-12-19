@@ -442,17 +442,27 @@ int cel_auth_verify(const char *token, cel_user_t *out_user) {
     return s->verify(pol, token, out_user);
 }
 
+/* The session cache is scoped to the app whose database resolves the token (its
+ * db path), so a token cached for app A can never resolve on app B. */
+static const char *session_cache_scope(void) {
+    app_db_t *app = app_db_current();
+    return app ? app_db_path(app) : NULL;
+}
+
 int cel_auth_resolve(const char *token, cel_user_t *out_user) {
-    if (cel_session_cache_get(token, out_user)) return CEL_AUTH_OK;   /* skip the DB */
+    char thash[65];
+    const char *scope = session_cache_scope();
+    int cacheable = scope && token && *token && cel_token_hash(token, thash, sizeof thash) == 0;
+    if (cacheable && cel_session_cache_get(scope, thash, out_user)) return CEL_AUTH_OK;   /* skip the DB */
     int rc = cel_auth_verify(token, out_user);
-    if (rc == CEL_AUTH_OK) cel_session_cache_put(token, out_user);
+    if (rc == CEL_AUTH_OK && cacheable) cel_session_cache_put(scope, thash, out_user);
     return rc;
 }
 
 int cel_auth_logout(const char *token) {
-    cel_session_cache_evict(token);   /* revoke immediately on this instance */
     char thash[65];
     if (cel_token_hash(token, thash, sizeof thash) != 0) return CEL_AUTH_INVALID;
+    cel_session_cache_evict(session_cache_scope(), thash);   /* revoke immediately on this instance */
     app_db_t *app = app_db_current();
     if (!app) return CEL_AUTH_DBERR;
     app_db_write_lock(app);

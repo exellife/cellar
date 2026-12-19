@@ -24,14 +24,19 @@
 void cel_session_cache_init(int ttl_seconds);
 void cel_session_cache_cleanup(void);
 
+/* Entries are keyed on (scope, token hash), never the raw token: `scope` names the
+ * app whose database resolved the session (its db path), so a token resolved in
+ * app A is never served for app B (review 2026-12 #1). `thash` is the session's
+ * cel_token_hash() hex digest. A NULL/empty scope or hash is a miss / no-op. */
+
 /* On a fresh, non-stale hit fills *user and returns true; otherwise false. */
-bool cel_session_cache_get(const char *token, cel_user_t *user);
+bool cel_session_cache_get(const char *scope, const char *thash, cel_user_t *user);
 
-/* Insert/refresh token → user with a fresh TTL window (no-op when disabled). */
-void cel_session_cache_put(const char *token, const cel_user_t *user);
+/* Insert/refresh (scope, thash) → user with a fresh TTL window (no-op when disabled). */
+void cel_session_cache_put(const char *scope, const char *thash, const cel_user_t *user);
 
-/* Drop a token now (called on logout so revocation is immediate). */
-void cel_session_cache_evict(const char *token);
+/* Drop one entry now (called on logout so revocation is immediate). */
+void cel_session_cache_evict(const char *scope, const char *thash);
 
 /* Drop ALL cached tokens (the cache can't evict by user id, so a bulk session
  * revocation clears everything; the cache stays enabled and refills on demand). */
