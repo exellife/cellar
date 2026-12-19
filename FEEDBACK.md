@@ -46,7 +46,7 @@ _(none)_
 
 _Engine fixes that came out of dogfooding (the loop working). New resolutions go on top._
 
-- **LuaJIT segfault when an rpc loops over a large args array** — FIXED (`af81fc1`, branch
+- **LuaJIT segfault when an rpc loops over a large args array** — FIXED (`1ee7dad`, branch
   `fixes-2026-12`). Root cause confirmed: `cellar.rt_emit` was an FFI call whose publish runs the
   `on_realtime` filter on the *same* `lua_State`; from inside a compiled trace that re-entry
   corrupts the trace (carparts' `flush_emits` loop calls `rt_emit` per row). Reproduced locally

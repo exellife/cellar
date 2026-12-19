@@ -45,7 +45,7 @@ Each item has a checkbox; tick it and add the fixing commit when done.
 - **Fix:** apply `g_auth_rl` (peer IP) inside `cel_handle_login`, or drop the WS login
   opcode. Consider lockout on by default.
 
-### [x] 3. LuaJIT segfault kills every app (FEEDBACK.md open item) — root cause VERIFIED in part — FIXED `af81fc1`
+### [x] 3. LuaJIT segfault kills every app (FEEDBACK.md open item) — root cause VERIFIED in part — FIXED `1ee7dad`
 - **Root cause (best analysis):** `cellar.rt_emit` re-enters the *same* `lua_State` from
   inside an FFI call: `C.cel_hook_rt_emit` (`src/engine/cel_hooks.c:255,488`) →
   `cel_realtime_publish` → `cel_api_rt_filter` → `cel_hooks_on_realtime` → `lua_pcall`
