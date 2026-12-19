@@ -660,7 +660,8 @@ static int embed_one(const cel_identity_t *who, const cel_table_t *base, cJSON *
 
     /* The related table is read on the caller's behalf — it must pass the same
      * read policy a direct LIST would. No leaking related rows you can't see. */
-    if (!cel_policy_allows(rel.remote->name, CEL_ACT_LIST, who->role)) {
+    if (!cel_policy_allows(rel.remote->name, CEL_ACT_LIST, who->role) ||
+        hook_denies_read(who, "list", rel.remote->name, NULL)) {   /* + authorize() (review #7) */
         snprintf(err, errlen, "forbidden: cannot read '%s'", rel.remote->name);
         return 403;
     }
@@ -1072,6 +1073,9 @@ cel_api_result_t cel_api_sync_pull(const cel_identity_t *who, const cJSON *req) 
         if (!t->syncable) continue;
         if (filter_tables && !sync_name_listed(jtables, t->name)) continue;
         if (!cel_policy_allows(t->name, CEL_ACT_LIST, who->role)) continue;
+        /* the bundle's table-level authorize("list", tbl, nil) gates sync too, like
+         * a direct list (review 2026-12 #7): a denied table is skipped. */
+        if (hook_denies_read(who, "list", t->name, NULL)) continue;
 
         cel_scope_t scope;
         if (make_scope(t, CEL_ACT_LIST, who, &scope) != 0) PULL_FAIL(500, "policy misconfiguration");
@@ -2070,7 +2074,8 @@ int cel_api_authorize_subscription(const cel_identity_t *who, const cJSON *req,
     if (!who->authenticated) { snprintf(errbuf, errlen, "authentication required"); return 401; }
     const cel_table_t *t = resolve_table(req);
     if (!t) { snprintf(errbuf, errlen, "unknown table"); return 404; }
-    if (!cel_policy_allows(t->name, CEL_ACT_LIST, who->role)) {
+    if (!cel_policy_allows(t->name, CEL_ACT_LIST, who->role) ||
+        hook_denies_read(who, "list", t->name, NULL)) {   /* + authorize() (review #7) */
         snprintf(errbuf, errlen, "forbidden"); return 403;
     }
     if (!cel_policy_realtime_enabled(t->name)) {

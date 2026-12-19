@@ -650,6 +650,10 @@ if(CELLAR_BUILD_TESTS)
         add_test(NAME sync_pull_snapshot
             COMMAND ${PYTHON3} ${CMAKE_SOURCE_DIR}/tests/run_with_server.py
                     $<TARGET_FILE:cellar> ${CMAKE_SOURCE_DIR}/tests/sync_pull_snapshot_test.py)
+        # authorize() on every read path (review 2026-12 #7): embed, /sync/pull and
+        # realtime subscribe honour a table-level list deny like a direct list.
+        add_test(NAME authz_read_paths
+            COMMAND bash ${CMAKE_SOURCE_DIR}/tests/authz_read_paths_test.sh $<TARGET_FILE:cellar>)
         # WS keepalive: portico pings idle sockets + reaps silent peers, while
         # PONGing peers survive (CEL_WS_PING_INTERVAL=1 / CEL_WS_PONG_TIMEOUT=2).
         add_test(NAME ws_keepalive

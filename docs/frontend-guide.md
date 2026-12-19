@@ -453,6 +453,11 @@ request — these:
 - **`before(op, table, input, who)`** → validate/transform a create/update before it
   hits the DB (e.g. force `owner_id`, normalize fields, reject bad input → `400`).
 - **`authorize(op, table, row, who)`** → an extra allow/deny gate beyond the policy.
+  Reads call it as `authorize('list', table, nil, who)` (table-level, `row` is `nil`) on
+  every path that reads a table: a direct list, an `embed`, `/sync/pull` (a denied table
+  is left out) and a realtime subscribe. `get` passes the fetched row. A per-row rule
+  written only for `get` does **not** filter list results, so put list logic in the
+  `row == nil` branch (or use an `owner_column` scope).
 - **`after(op, table, row, who)`** → post-commit side effects (audit, notify).
 - **`resolve(table, incoming, current, who)`** → the sync conflict rule (§6): pick
   `'incoming'` or `'current'` per syncable table.
