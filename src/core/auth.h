@@ -10,6 +10,7 @@
 #define CEL_AUTH_DBERR   (-2)   /* database/connection failure */
 #define CEL_AUTH_CONFLICT (-3)  /* registration: email already exists */
 #define CEL_AUTH_LOCKED  (-4)   /* login: account temporarily locked (too many failures) */
+#define CEL_AUTH_UNVERIFIED (-5) /* login code: the account's email isn't verified */
 #define CEL_AUTH_MFA_REQUIRED 1 /* login: password ok, second factor needed (challenge issued) */
 
 typedef struct {
@@ -71,12 +72,21 @@ int cel_auth_oauth_login(const char *provider, const char *sub,
 
 /* One-time sign-in codes: the hand-off from a trusted caller (the provisioner, an
  * operator) to a person, e.g. after sign-up on a platform app, into their new app.
- * Mint for an active user of the CURRENT app (by email): a 64-hex code, valid
- * `ttl_secs` (<= 0: default; capped), single use; out_code >= 65. Returns
- * CEL_AUTH_OK / INVALID (no such active user) / DBERR. */
+ * Mint for an active user of the CURRENT app, by `user_id` when given, else by
+ * `email` (exact match first; a case-insensitive match only if unambiguous): a
+ * 64-hex code, valid `ttl_secs` (<= 0: default; capped), single use; out_code
+ * >= 65. An unverified account is refused unless `flags` has
+ * CEL_LOGIN_CODE_ASSERT_VERIFIED (the caller vouches for the address; it is then
+ * marked verified): else a squatter's pre-registered row could receive the real
+ * person. Returns CEL_AUTH_OK / INVALID (no such active user) / CONFLICT
+ * (ambiguous email) / UNVERIFIED / DBERR. */
 #define CEL_LOGIN_CODE_TTL      300
 #define CEL_LOGIN_CODE_TTL_MAX  900
-int cel_auth_mint_login_code(const char *email, int ttl_secs, char *out_code, size_t code_size);
+#define CEL_LOGIN_CODE_ASSERT_VERIFIED 1   /* caller vouches for the email: mark it verified */
+#define CEL_LOGIN_CODE_OWN_ACCOUNT     2   /* by user_id only: an account the caller itself
+                                              created (create-app's owner): skip the check */
+int cel_auth_mint_login_code(const char *user_id, const char *email, int ttl_secs, int flags,
+                             char *out_code, size_t code_size);
 /* Redeem a code once: a session (out_token >= 65, out_user), or MFA_REQUIRED with a
  * challenge when the user has MFA (the code stands in for the password only).
  * INVALID for an unknown, used or expired code, or a deactivated account. */

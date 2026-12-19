@@ -583,6 +583,7 @@ static int run_provision(int argc, char **argv) {
     return 0;
 }
 
+static int parse_pos_int(const char *v);
 /* hook → auth adapters, defined with the server wiring below */
 static int hook_create_user_adapter(const char *, const char *, const char *, char *, int, char *, int);
 static int hook_set_password_adapter(const char *, const char *, char *, int);
@@ -629,7 +630,12 @@ static int run_create_app(int argc, char **argv) {
         else if (!strcmp(argv[i], "--email-verified"))            o.email_verified = true;
         else if (!strcmp(argv[i], "--any-domain"))                o.any_domain = true;
         else if (!strcmp(argv[i], "--login-code"))                o.login_code = true;
-        else if (!strcmp(argv[i], "--login-code-ttl") && i + 1 < argc) { o.login_code = true; o.login_code_ttl = atoi(argv[++i]); }
+        else if (!strcmp(argv[i], "--login-code-ttl") && i + 1 < argc) {
+            o.login_code = true;
+            if ((o.login_code_ttl = parse_pos_int(argv[++i])) < 0) {
+                fputs("create-app: --login-code-ttl needs a positive number of seconds\n", stderr); return 2;
+            }
+        }
         else { fprintf(stderr, "create-app: unknown option '%s'\n", argv[i]); fputs(usage, stderr); return 2; }
     }
     if (!o.admin_email) { fputs(usage, stderr); return 2; }
@@ -693,22 +699,35 @@ static int run_create_app(int argc, char **argv) {
     return rc;
 }
 
+/* A positive integer option value, or -1 (caller exits 2). */
+static int parse_pos_int(const char *v) {
+    if (!v || !*v) return -1;
+    char *end = NULL;
+    errno = 0;
+    long n = strtol(v, &end, 10);
+    if (errno || *end || n <= 0 || n > 86400) return -1;
+    return (int)n;
+}
+
 /* `cellar login-code <host> <email> [--ttl <s>]` — mint a one-time sign-in code for
  * an active user of <host>, redeemed once at POST /auth/login-code on that app (the
  * hand-off after sign-up on another app). Prints one JSON line. Exit 0 ok, 2 usage,
  * 3 bad host, 4 no such app or active user, 1 other failure. */
 static int run_login_code(int argc, char **argv) {
-    if (argc < 4) { fprintf(stderr, "usage: cellar login-code <host> <email> [--ttl <seconds>]\n"); return 2; }
+    if (argc < 4) { fprintf(stderr, "usage: cellar login-code <host> <email> [--ttl <seconds>] [--verified]\n"); return 2; }
     int ttl = 0;
+    bool verified = false;
     for (int i = 4; i < argc; i++) {
-        if (!strcmp(argv[i], "--ttl") && i + 1 < argc) ttl = atoi(argv[++i]);
+        if (!strcmp(argv[i], "--ttl") && i + 1 < argc) {
+            if ((ttl = parse_pos_int(argv[++i])) < 0) { fprintf(stderr, "login-code: --ttl needs a positive number of seconds\n"); return 2; }
+        } else if (!strcmp(argv[i], "--verified")) verified = true;
         else { fprintf(stderr, "login-code: unknown option '%s'\n", argv[i]); return 2; }
     }
     const char *lvl = getenv("CEL_LOG_LEVEL");
     logger_init(lvl ? logger_string_to_level(lvl) : LOG_LEVEL_WARN, NULL, 1);
     char code[65] = {0}, msg[256] = {0};
     int rc = cel_crypto_init() != 0 ? CEL_PROV_ERROR
-           : cel_provision_login_code(env_str("CEL_APPS_DIR", ""), argv[2], argv[3], ttl,
+           : cel_provision_login_code(env_str("CEL_APPS_DIR", ""), argv[2], argv[3], ttl, verified,
                                       code, sizeof code, msg, sizeof msg);
     if (ttl <= 0) ttl = CEL_LOGIN_CODE_TTL;
     if (ttl > CEL_LOGIN_CODE_TTL_MAX) ttl = CEL_LOGIN_CODE_TTL_MAX;

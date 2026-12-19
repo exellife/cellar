@@ -183,9 +183,17 @@ chk "code reused -> 401" "$(redeem shop5.example.test "$CODE")" "401"
 chk "garbage code -> 401" "$(redeem shop5.example.test nope)" "401"
 set +e; OUT="$(ca shop5.example.test --admin owner@shop5 --template "$T" --link --login-code)"; RC=$?; set -e
 chk "same-owner re-run --login-code -> fresh code works" "$(redeem shop5.example.test "$(js login_code "$OUT")")" "200"
-OUT="$("$BIN" login-code shop1.example.test OWNER@shop1)"
-chk "cellar login-code (any email case) on a running server -> 200" "$(redeem shop1.example.test "$(js code "$OUT")")" "200"
-chk "--ttl is capped at 900" "$(js expires_in "$("$BIN" login-code shop1.example.test owner@shop1 --ttl 99999)")" "900"
+set +e; "$BIN" login-code shop1.example.test owner@shop1 >/dev/null; RC=$?; set -e
+chk "login-code for an unverified owner without --verified -> exit 4" "$RC" "4"
+OUT="$("$BIN" login-code shop1.example.test OWNER@shop1 --verified)"
+chk "cellar login-code --verified (any email case) on a running server -> 200" "$(redeem shop1.example.test "$(js code "$OUT")")" "200"
+chk "--ttl is capped at 900" "$(js expires_in "$("$BIN" login-code shop1.example.test owner@shop1 --ttl 9999)")" "900"
+for bad in abc -5 0 10x; do
+    set +e; "$BIN" login-code shop1.example.test owner@shop1 --ttl "$bad" >/dev/null 2>&1; RC=$?; set -e
+    chk "--ttl '$bad' -> usage (exit 2)" "$RC" "2"
+done
+set +e; ca shop6.example.test --admin o@six --template "$T" --login-code-ttl nope >/dev/null 2>&1; RC=$?; set -e
+chk "create-app --login-code-ttl nope -> exit 2" "$RC" "2"
 OUT="$("$BIN" login-code shop1.example.test owner@shop1 --ttl 1)"; sleep 2.1
 chk "expired code -> 401" "$(redeem shop1.example.test "$(js code "$OUT")")" "401"
 set +e; "$BIN" login-code shop1.example.test nobody@x >/dev/null; RC=$?; set -e

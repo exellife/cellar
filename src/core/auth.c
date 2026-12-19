@@ -205,8 +205,10 @@ out:
 
 /* ---- one-time sign-in codes ------------------------------------------------- */
 
-int cel_auth_mint_login_code(const char *email, int ttl_secs, char *out_code, size_t code_size) {
-    if (!email || !*email || !out_code || code_size < 65) return CEL_AUTH_INVALID;
+int cel_auth_mint_login_code(const char *user_id, const char *email, int ttl_secs, int flags,
+                             char *out_code, size_t code_size) {
+    if ((!user_id || !*user_id) && (!email || !*email)) return CEL_AUTH_INVALID;
+    if (!out_code || code_size < 65) return CEL_AUTH_INVALID;
     if (ttl_secs <= 0) ttl_secs = CEL_LOGIN_CODE_TTL;
     if (ttl_secs > CEL_LOGIN_CODE_TTL_MAX) ttl_secs = CEL_LOGIN_CODE_TTL_MAX;
     char code[65], h[65];
@@ -218,14 +220,52 @@ int cel_auth_mint_login_code(const char *email, int ttl_secs, char *out_code, si
     app_db_write_lock(app);
     sqlite3 *c = app_db_conn_acquire(app);
     int rc = CEL_AUTH_DBERR;
+    sqlite3_stmt *st = NULL;
     if (!c) goto out;
     {
-        char uid[37] = {0};
-        const char *p[1] = { email };
-        int f = cel_db_one_text(c, "SELECT id FROM cel_users WHERE email=?1 COLLATE NOCASE AND is_active=1 "
-                                   "LIMIT 1", p, 1, uid, sizeof uid);
-        if (f < 0) goto out;
-        if (f == 0) { rc = CEL_AUTH_INVALID; goto out; }
+        /* By id when the caller has it (create-app's marker). By email otherwise:
+         * the exact address wins; failing that a case-insensitive match, but only
+         * if exactly one account has it (older dbs can hold case variants). */
+        char uid[37] = {0}, verified[24] = {0};
+        int active = 0, rows = 0;
+        const char *p[1] = { (user_id && *user_id) ? user_id : email };
+        const char *sql = (user_id && *user_id)
+            ? "SELECT id, is_active, email_verified_at FROM cel_users WHERE id=?1"
+            : "SELECT id, is_active, email_verified_at FROM cel_users WHERE email=?1 COLLATE NOCASE "
+              "ORDER BY (email=?1) DESC LIMIT 2";
+        if (cel_db_prep(c, sql, p, 1, &st) != SQLITE_OK) goto out;
+        int src;
+        while ((src = sqlite3_step(st)) == SQLITE_ROW) {
+            if (rows == 0) {
+                snprintf(uid, sizeof uid, "%s", (const char *)sqlite3_column_text(st, 0));
+                active = sqlite3_column_int(st, 1);
+                const unsigned char *v = sqlite3_column_text(st, 2);
+                snprintf(verified, sizeof verified, "%s", v ? (const char *)v : "");
+            }
+            rows++;
+        }
+        if (src != SQLITE_DONE) goto out;
+        sqlite3_finalize(st); st = NULL;
+        if (rows > 1 && !(user_id && *user_id)) {
+            /* two accounts share the address ignoring case: only an exact match
+             * (ordered first above, so it's the row we read) decides */
+            char ex[37] = {0};
+            const char *pe[1] = { email };
+            int f = cel_db_one_text(c, "SELECT id FROM cel_users WHERE email=?1", pe, 1, ex, sizeof ex);
+            if (f < 0) goto out;
+            if (f == 0) { rc = CEL_AUTH_CONFLICT; goto out; }
+        }
+        if (rows == 0 || !active) { rc = CEL_AUTH_INVALID; goto out; }
+        bool own = (flags & CEL_LOGIN_CODE_OWN_ACCOUNT) && user_id && *user_id;
+        if (!verified[0] && !own) {
+            /* An unverified row may be a squatter's (open registration): handing the
+             * real person a session there is account fixation. The caller must
+             * vouch for the address, which also marks it verified. */
+            if (!(flags & CEL_LOGIN_CODE_ASSERT_VERIFIED)) { rc = CEL_AUTH_UNVERIFIED; goto out; }
+            const char *pv[1] = { uid };
+            if (!cel_db_exec(c, "UPDATE cel_users SET email_verified_at=unixepoch() WHERE id=?1", pv, 1))
+                goto out;
+        }
         cel_db_exec(c, "DELETE FROM cel_login_codes WHERE expires_at <= unixepoch()", NULL, 0);
         char exp[24];
         snprintf(exp, sizeof exp, "%ld", cel_now_epoch() + ttl_secs);
@@ -236,6 +276,7 @@ int cel_auth_mint_login_code(const char *email, int ttl_secs, char *out_code, si
         rc = CEL_AUTH_OK;
     }
 out:
+    if (st) sqlite3_finalize(st);
     if (c) app_db_conn_release(app, c);
     app_db_write_unlock(app);
     return rc;
@@ -634,6 +675,8 @@ int cel_auth_revoke_user_sessions(const char *email) {
             n = sqlite3_changes(c);
         cel_db_exec(c, "UPDATE cel_device_tokens SET revoked_at=unixepoch() WHERE revoked_at IS NULL "
                     "AND user_id = (SELECT id FROM cel_users WHERE email=?1)", p, 1);   /* + device tokens */
+        cel_db_exec(c, "DELETE FROM cel_login_codes WHERE user_id = "
+                    "(SELECT id FROM cel_users WHERE email=?1)", p, 1);                /* + sign-in codes */
         app_db_conn_release(app, c);
     }
     app_db_write_unlock(app);
@@ -683,6 +726,8 @@ int cel_auth_set_active(const char *email, bool active) {
         cel_db_exec(c, "UPDATE cel_device_tokens SET revoked_at=unixepoch() "
                     "WHERE revoked_at IS NULL AND user_id="
                     "(SELECT id FROM cel_users WHERE email=?1)", pe, 1);
+        cel_db_exec(c, "DELETE FROM cel_login_codes WHERE user_id="
+                    "(SELECT id FROM cel_users WHERE email=?1)", pe, 1);   /* no revival on reactivate */
     }
     if (!tx(c, "COMMIT")) goto out;
     in_txn = false;
@@ -796,6 +841,7 @@ int cel_auth_perform_password_reset(const char *token, const char *new_password)
         cel_db_exec(c, "DELETE FROM cel_mfa_challenges WHERE user_id=?1", us, 1);
         cel_db_exec(c, "UPDATE cel_device_tokens SET revoked_at=unixepoch() "
                     "WHERE user_id=?1 AND revoked_at IS NULL", us, 1);   /* kill trusted devices on recovery */
+        cel_db_exec(c, "DELETE FROM cel_login_codes WHERE user_id=?1", us, 1);
         lockout_reset(c, user_id);
     }
 
@@ -863,6 +909,7 @@ int cel_auth_change_password(const char *user_id, const char *current_password,
         cel_db_exec(c, "DELETE FROM cel_mfa_challenges WHERE user_id=?1", us, 1);
         cel_db_exec(c, "UPDATE cel_device_tokens SET revoked_at=unixepoch() "
                     "WHERE user_id=?1 AND revoked_at IS NULL", us, 1);   /* kill trusted devices on recovery */
+        cel_db_exec(c, "DELETE FROM cel_login_codes WHERE user_id=?1", us, 1);
         lockout_reset(c, user_id);
     }
 
@@ -932,6 +979,7 @@ int cel_auth_set_password(const char *email, const char *new_password) {
         cel_db_exec(c, "DELETE FROM cel_mfa_challenges WHERE user_id=?1", us, 1);
         cel_db_exec(c, "UPDATE cel_device_tokens SET revoked_at=unixepoch() "
                     "WHERE user_id=?1 AND revoked_at IS NULL", us, 1);   /* kill trusted devices on recovery */
+        cel_db_exec(c, "DELETE FROM cel_login_codes WHERE user_id=?1", us, 1);
         lockout_reset(c, user_id);
     }
 

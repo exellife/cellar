@@ -177,15 +177,24 @@ int main(void) {
         code_now(s4, k, sizeof k);
         cel_mfa_confirm(uid, k, cc);
         char lc[65], tok[129], chal[129]; cel_user_t u;
-        CHECK(cel_auth_mint_login_code("M@X.COM", 0, lc, sizeof lc) == CEL_AUTH_OK, "mint a login code");
+        CHECK(cel_auth_mint_login_code(NULL, "M@X.COM", 0, 0, lc, sizeof lc) == CEL_AUTH_UNVERIFIED,
+              "unverified account: no code unless the caller vouches");
+        CHECK(cel_auth_mint_login_code(NULL, "M@X.COM", 0, CEL_LOGIN_CODE_ASSERT_VERIFIED, lc, sizeof lc) == CEL_AUTH_OK,
+              "mint a login code (vouched; any email case)");
         CHECK(cel_auth_redeem_login_code(lc, tok, sizeof tok, chal, sizeof chal, &u) == CEL_AUTH_MFA_REQUIRED,
               "login code for an MFA user -> challenge, not a session");
         CHECK(cel_auth_redeem_login_code(lc, tok, sizeof tok, chal, sizeof chal, &u) == CEL_AUTH_INVALID,
               "...and the code is spent");
         CHECK(cel_mfa_reset("m@x.com") == 1, "reset after the login-code check");
-        CHECK(cel_auth_mint_login_code("m@x.com", 0, lc, sizeof lc) == CEL_AUTH_OK &&
+        CHECK(cel_auth_mint_login_code(NULL, "m@x.com", 0, 0, lc, sizeof lc) == CEL_AUTH_OK &&
               cel_auth_redeem_login_code(lc, tok, sizeof tok, chal, sizeof chal, &u) == CEL_AUTH_OK &&
-              !strcmp(u.email, "m@x.com"), "without MFA a login code gives a session");
+              !strcmp(u.email, "m@x.com"), "without MFA a login code gives a session (now verified)");
+        CHECK(cel_auth_mint_login_code(NULL, "m@x.com", 0, 0, lc, sizeof lc) == CEL_AUTH_OK &&
+              cel_auth_set_password("m@x.com", "password2") == CEL_AUTH_OK &&
+              cel_auth_redeem_login_code(lc, tok, sizeof tok, chal, sizeof chal, &u) == CEL_AUTH_INVALID,
+              "a password change revokes outstanding codes");
+        CHECK(cel_auth_mint_login_code(NULL, "nobody@x.com", 0, 0, lc, sizeof lc) == CEL_AUTH_INVALID,
+              "no code for an unknown email");
     }
 
     /* admin reset: re-enroll + confirm, then reset by email drops it */

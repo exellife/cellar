@@ -141,7 +141,7 @@ the new one. Hand them over with a code:
 ```sh
 cellar create-app acme.example.com --admin owner@acme.test … --login-code
 # → {…, "login_code":"<64 hex>", "login_code_expires_in":300}
-cellar login-code acme.example.com owner@acme.test [--ttl 600]   # any time later
+cellar login-code acme.example.com owner@acme.test [--ttl 600] [--verified]   # any time later
 # → {"status":"ok","code":"<64 hex>","expires_in":600}
 ```
 
@@ -156,12 +156,28 @@ password, so `CEL_ADMIN_PASSWORD` becomes optional.
 - **Bound to its app**: a code from app A is unknown on app B.
 - **Only for an active user**. Minting refuses an unknown or deactivated account
   (exit 4), and a deactivated account can't redeem.
+- **Only for a verified email**, unless you vouch for it. `cellar login-code`
+  refuses an account whose email isn't verified (exit 4) unless you pass
+  `--verified`, which also marks it verified. Pass that only when your sign-up flow
+  proved the address. Otherwise someone who pre-registered `owner@…` in an app
+  with open registration would receive the real owner's hand-off. `create-app
+  --login-code` needs no flag: it mints for the account it created itself, and a
+  re-run mints for the `admin_id` in the marker, not for whoever holds the address
+  now.
+- **The exact address**: an email that matches more than one account ignoring case
+  (possible in old databases) is refused unless one matches exactly.
+- **Revoked with the other credentials**: a password change or reset, "revoke
+  sessions", and deactivation each delete outstanding codes, and reactivating the
+  account doesn't bring them back.
 - **Doesn't skip MFA**: a user with TOTP gets `mfa_required` and finishes at
-  `/auth/mfa/verify`.
+  `/auth/mfa/verify`. The password-login lockout doesn't apply. A code is 256 random
+  bits that a trusted caller issued, so there is nothing to guess, and the endpoint
+  is rate-limited per IP like login.
 - A same-owner `create-app` re-run with `--login-code` mints a fresh code, so a
   provisioner that lost the first answer can retry.
 - Treat the code like a password until it's used: don't log the JSON line.
 - `cellar login-code` exits 0 ok, 2 usage, 3 bad host, 4 no such app or active user,
-  1 other failure.
+  1 other failure. A malformed `--ttl` is exit 2. If a same-owner `create-app`
+  re-run can't mint (the owner was deactivated, say), it exits 1, never 4.
 
 **Not yet:** TLS is one static cert, so use a wildcard cert for `*.<domain>`.

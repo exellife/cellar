@@ -233,22 +233,27 @@ static cJSON *read_marker(const char *path) {
 }
 
 /* Mint in an open bundle db at `db_path` (caller holds app_db_global_init). */
-static int mint_in(const char *db_path, const char *email, int ttl, char *out, size_t n,
-                   char *msg, size_t ml) {
+static int mint_in(const char *db_path, const char *user_id, const char *email, int ttl,
+                   int flags, char *out, size_t n, char *msg, size_t ml) {
     app_db_t *db = app_db_get(db_path);
     if (!db) { set_msg(msg, ml, "could not open %s", db_path); return CEL_PROV_ERROR; }
     sqlite3 *c = app_db_conn_acquire(db);
     if (c) { cel_auth_schema_apply(c); app_db_conn_release(db, c); }   /* pre-v8 bundles */
     app_db_set_current(db);
-    int rc = cel_auth_mint_login_code(email, ttl, out, n);
+    int rc = cel_auth_mint_login_code(user_id, email, ttl, flags, out, n);
     app_db_set_current(NULL);
-    if (rc == CEL_AUTH_INVALID) { set_msg(msg, ml, "no active user '%s' in this app", email); return CEL_PROV_CONFLICT; }
-    if (rc != CEL_AUTH_OK)      { set_msg(msg, ml, "could not mint a sign-in code%s", NULL); return CEL_PROV_ERROR; }
-    return CEL_PROV_OK;
+    const char *who = email ? email : user_id;
+    switch (rc) {
+    case CEL_AUTH_OK:         return CEL_PROV_OK;
+    case CEL_AUTH_INVALID:    set_msg(msg, ml, "no active user '%s' in this app", who); return CEL_PROV_CONFLICT;
+    case CEL_AUTH_CONFLICT:   set_msg(msg, ml, "'%s' matches more than one account (case variants) — use the exact address", who); return CEL_PROV_CONFLICT;
+    case CEL_AUTH_UNVERIFIED: set_msg(msg, ml, "'%s' has not verified the email — pass --verified if you have", who); return CEL_PROV_CONFLICT;
+    default:                  set_msg(msg, ml, "could not mint a sign-in code%s", NULL); return CEL_PROV_ERROR;
+    }
 }
 
 int cel_provision_login_code(const char *apps_dir, const char *host, const char *email, int ttl,
-                             char *out_code, size_t n, char *msg, size_t msglen) {
+                             bool verified, char *out_code, size_t n, char *msg, size_t msglen) {
     if (!apps_dir || !*apps_dir) { set_msg(msg, msglen, "CEL_APPS_DIR is required%s", NULL); return CEL_PROV_ERROR; }
     char h[256];
     if (cel_apps_norm_host(host, h, sizeof h) != 0 || strcmp(h, host) != 0) {
@@ -263,7 +268,8 @@ int cel_provision_login_code(const char *apps_dir, const char *host, const char 
         return CEL_PROV_CONFLICT;
     }
     app_db_global_init();
-    int rc = mint_in(db_path, email, ttl, out_code, n, msg, msglen);
+    int rc = mint_in(db_path, NULL, email, ttl, verified ? CEL_LOGIN_CODE_ASSERT_VERIFIED : 0,
+                     out_code, n, msg, msglen);
     app_db_global_shutdown();
     return rc;
 }
@@ -297,8 +303,8 @@ static int build(const cel_provision_opts_t *o, const cJSON *seed, const char *s
     app_db_set_current(NULL);
     if (src != 0) { set_msg(msg, ml, "could not create the admin '%s'", o->admin_email); return -1; }
     if (o->login_code) {
-        if (mint_in(db_path, o->admin_email, o->login_code_ttl, out->login_code,
-                    sizeof out->login_code, msg, ml) != CEL_PROV_OK) return -1;
+        if (mint_in(db_path, out->admin_id, NULL, o->login_code_ttl, CEL_LOGIN_CODE_OWN_ACCOUNT,
+                    out->login_code, sizeof out->login_code, msg, ml) != CEL_PROV_OK) return -1;
     }
 
     /* Open it exactly as the server would (catalog, policy, hooks): a bundle the
@@ -401,12 +407,18 @@ int cel_provision_create(const cel_provision_opts_t *o, cel_provision_result_t *
             if (cJSON_IsString(mi)) snprintf(out->admin_id, sizeof out->admin_id, "%s", mi->valuestring);
             rc = CEL_PROV_OK;
             if (o->login_code) {   /* a retry that lost the first answer needs a new code */
+                /* for the account this marker says create-app made (not whoever holds
+                 * the address now); a failure is an error, never "name taken" (4) */
                 char db_path[PATH_MAX];
                 snprintf(db_path, sizeof db_path, "%s/data.db", final);
-                app_db_global_init();
-                rc = mint_in(db_path, o->admin_email, o->login_code_ttl, out->login_code,
-                             sizeof out->login_code, msg, ml);
-                app_db_global_shutdown();
+                if (!out->admin_id[0]) { set_msg(msg, ml, "the marker has no admin_id%s", NULL); rc = CEL_PROV_ERROR; }
+                else {
+                    app_db_global_init();
+                    if (mint_in(db_path, out->admin_id, NULL, o->login_code_ttl, CEL_LOGIN_CODE_OWN_ACCOUNT,
+                                out->login_code, sizeof out->login_code, msg, ml) != CEL_PROV_OK)
+                        rc = CEL_PROV_ERROR;
+                    app_db_global_shutdown();
+                }
             }
         }
         cJSON_Delete(m);

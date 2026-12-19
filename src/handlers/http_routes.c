@@ -353,8 +353,6 @@ static int route(const portico_request_t *req, portico_response_t *res) {
         return st;
     }
 
-    /* POST /auth/oauth — federated sign-in: verify a provider ID token, find/link
-     * the identity, issue a session (public; throttled like login). */
     /* POST /auth/login-code — redeem a one-time sign-in code (provisioning hand-off) */
     if (portico_req_method_is(req, "POST") && portico_req_path_is(req, "/auth/login-code")) {
         if (!cel_ratelimit_allow(g_auth_rl, portico_req_client_ip(req))) {
@@ -377,6 +375,8 @@ static int route(const portico_request_t *req, portico_response_t *res) {
         return send_api(res, cel_api_oauth_nonce());
     }
 
+    /* POST /auth/oauth — federated sign-in: verify a provider ID token, find/link
+     * the identity, issue a session (public; throttled like login). */
     if (portico_req_method_is(req, "POST") && portico_req_path_is(req, "/auth/oauth")) {
         if (!cel_ratelimit_allow(g_auth_rl, portico_req_client_ip(req))) {
             cel_metric_inc(CEL_M_RATELIMITED);

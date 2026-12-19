@@ -62,9 +62,11 @@ int cel_provision_check_host(const char *host, const char *domain, const char *r
 int cel_provision_create(const cel_provision_opts_t *o, cel_provision_result_t *out);
 
 /* Mint a one-time sign-in code for `email` in the existing app `host` (opens its
- * data.db directly; works while the server runs). Returns CEL_PROV_OK, BAD_HOST,
- * CEL_PROV_CONFLICT when there's no such app or active user, or ERROR. */
+ * data.db directly; works while the server runs). An unverified account needs
+ * `verified` (the caller vouches; it is then marked verified). Returns CEL_PROV_OK,
+ * BAD_HOST, CEL_PROV_CONFLICT (no such app / active user, ambiguous or unverified
+ * email), or ERROR. */
 int cel_provision_login_code(const char *apps_dir, const char *host, const char *email, int ttl,
-                             char *out_code, size_t n, char *msg, size_t msglen);
+                             bool verified, char *out_code, size_t n, char *msg, size_t msglen);
 
 #endif /* CEL_PROVISION_H */
