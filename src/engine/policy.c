@@ -212,14 +212,34 @@ int cel_policy_rpc_names(const char **out, int max) {
     return n;
 }
 
-const char *cel_policy_oauth_client_id(const char *provider) {
+const char *cel_policy_oauth_client_id(const char *provider, char *buf, size_t n) {
+    if (!buf || n == 0) return NULL;
+    buf[0] = '\0';
     if (!active() || !provider) return NULL;
     const cJSON *oauth = cJSON_GetObjectItemCaseSensitive(active(), "_oauth");
     if (!cJSON_IsObject(oauth)) return NULL;
     const cJSON *prov = cJSON_GetObjectItemCaseSensitive(oauth, provider);
     if (!cJSON_IsObject(prov)) return NULL;
     const cJSON *cid = cJSON_GetObjectItemCaseSensitive(prov, "client_id");
-    return (cJSON_IsString(cid) && cid->valuestring[0]) ? cid->valuestring : NULL;
+    if (cJSON_IsString(cid)) {
+        if (!cid->valuestring[0] || strlen(cid->valuestring) >= n) return NULL;
+        snprintf(buf, n, "%s", cid->valuestring);   /* may already be "a,b,c" */
+        return buf;
+    }
+    if (cJSON_IsArray(cid)) {   /* ["web-id", "ios-id", "android-id"] -> "web-id,ios-id,android-id" */
+        size_t len = 0;
+        const cJSON *e;
+        cJSON_ArrayForEach(e, cid) {
+            if (!cJSON_IsString(e) || !e->valuestring[0] || strchr(e->valuestring, ',')) continue;
+            size_t l = strlen(e->valuestring);
+            if (len + (len ? 1 : 0) + l >= n) return NULL;   /* would truncate: fail back */
+            if (len) buf[len++] = ',';
+            memcpy(buf + len, e->valuestring, l + 1);
+            len += l;
+        }
+        return len ? buf : NULL;
+    }
+    return NULL;
 }
 
 /* A field of the per-app `_mail` block ("from" | "from_name"), or NULL when unset

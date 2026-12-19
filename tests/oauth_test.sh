@@ -36,7 +36,9 @@ for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$JPORT/jwks.json
 # with a self-registerable role so OAuth auto-provisioning has a default role.
 export CEL_OAUTH_PROVIDERS="test"
 export CEL_OAUTH_TEST_ISSUER="$ISS"
-export CEL_OAUTH_TEST_CLIENT_ID="$AUD"
+# The product's web client + its native iOS / Android clients (FEEDBACK: mobile
+# sign-in). The token's aud must be one of these; azp, if present, too.
+export CEL_OAUTH_TEST_CLIENT_ID="$AUD, test-ios,test-android"
 export CEL_OAUTH_TEST_JWKS="http://127.0.0.1:$JPORT/jwks.json"
 export CEL_OAUTH_TEST_TRUSTED_DOMAINS="test.local"   # H-3: only this domain may auto-link
 export CEL_MFA=optional                               # H-2: enable TOTP so OAuth honors it

@@ -29,7 +29,7 @@ typedef struct {
     char name[32];
     char issuer[256];
     char jwks_uri[256];
-    char audience[256];          /* the OAuth client id this deployment expects */
+    char audience[1024];         /* the OAuth client id(s) this deployment expects (comma list) */
     char trusted_domains[256];   /* CSV email domains this provider may auto-link (H-3) */
 } provider_t;
 
@@ -361,15 +361,34 @@ void cel_oauth_cleanup(void) {
 
 #define VFAIL(...) do { snprintf(errbuf, errlen, __VA_ARGS__); goto done; } while (0)
 
-/* Does the token's aud claim contain our expected audience? (aud may be a string
+/* Is `id` one of the client ids in the comma-separated `list`? Exact match per
+ * element (surrounding spaces ignored). One product's web, iOS and Android apps
+ * each have their own client id but are the same relying party. */
+static bool id_listed(const char *list, const char *id) {
+    if (!list || !id || !*id) return false;
+    size_t idlen = strlen(id);
+    const char *p = list;
+    while (*p) {
+        while (*p == ' ' || *p == ',') p++;
+        const char *e = p;
+        while (*e && *e != ',') e++;
+        const char *t = e;
+        while (t > p && t[-1] == ' ') t--;
+        if ((size_t)(t - p) == idlen && strncmp(p, id, idlen) == 0) return true;
+        p = e;
+    }
+    return false;
+}
+
+/* Does the token's aud claim contain one of our client ids? (aud may be a string
  * or an array of strings.) */
 static bool aud_matches(const cJSON *payload, const char *expect) {
     const cJSON *aud = cJSON_GetObjectItemCaseSensitive(payload, "aud");
-    if (cJSON_IsString(aud)) return strcmp(aud->valuestring, expect) == 0;
+    if (cJSON_IsString(aud)) return id_listed(expect, aud->valuestring);
     if (cJSON_IsArray(aud)) {
         const cJSON *a;
         cJSON_ArrayForEach(a, aud)
-            if (cJSON_IsString(a) && strcmp(a->valuestring, expect) == 0) return true;
+            if (cJSON_IsString(a) && id_listed(expect, a->valuestring)) return true;
     }
     return false;
 }
@@ -437,15 +456,17 @@ int cel_oauth_verify(const char *provider, const char *id_token,
     if (!aud_matches(pl, aud_want)) VFAIL("audience mismatch");
 
     /* azp (OIDC Core 3.1.3.7, M-6): when the token carries multiple audiences an
-     * azp (authorized party) claim MUST be present and equal our client_id, and
-     * whenever azp is present at all it MUST equal our client_id. Without this a
+     * azp (authorized party) claim MUST be present and be one of OUR client ids,
+     * and whenever azp is present at all it MUST be one of them. Without this a
      * token minted for a DIFFERENT relying party whose aud array also lists our
-     * client_id is accepted — cross-relying-party token replay. */
+     * client_id is accepted — cross-relying-party token replay. "One of ours"
+     * (not "equal to aud") is what lets native sign-in through: Google iOS/Android
+     * with serverClientId mint aud=<web id>, azp=<ios/android id>. */
     const cJSON *aud = cJSON_GetObjectItemCaseSensitive(pl, "aud");
     const cJSON *azp = cJSON_GetObjectItemCaseSensitive(pl, "azp");
     if (cJSON_IsArray(aud) && cJSON_GetArraySize(aud) > 1 && !cJSON_IsString(azp))
         VFAIL("azp required for multi-audience token");
-    if (cJSON_IsString(azp) && strcmp(azp->valuestring, aud_want) != 0) VFAIL("azp mismatch");
+    if (cJSON_IsString(azp) && !id_listed(aud_want, azp->valuestring)) VFAIL("azp mismatch");
 
     if (!cJSON_IsNumber(exp) || (time_t)exp->valuedouble + EXP_LEEWAY < time(NULL)) VFAIL("token expired");
     /* iat sanity (M-6): present, numeric, and not future-dated beyond clock skew. */

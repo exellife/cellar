@@ -293,6 +293,8 @@ int main(void) {
     chk("huge cap clamped to INT_MAX", sp.absolute_max_seconds == INT_MAX, true);
 
     /* ---- per-app OAuth client id (bundle _oauth) ---- */
+    char cidb[1024];
+#define cel_policy_oauth_client_id(p) cel_policy_oauth_client_id((p), cidb, sizeof cidb)
     printf("per-app _oauth client id\n");
     load_policy("{ \"_oauth\": { \"google\": { \"client_id\": \"app-123.apps.googleusercontent.com\" } } }");
     chk_str("google client id from bundle", cel_policy_oauth_client_id("google"),
@@ -309,6 +311,15 @@ int main(void) {
     chk_str("provider not an object -> NULL", cel_policy_oauth_client_id("google"), NULL);
     load_policy("{ \"_oauth\": { \"google\": { \"client_id\": \"\" } } }");
     chk_str("empty client_id -> NULL", cel_policy_oauth_client_id("google"), NULL);
+    /* several clients of one product (web + native) */
+    load_policy("{ \"_oauth\": { \"google\": { \"client_id\": [\"web-1\", \"ios-2\", 7, \"and-3\"] } } }");
+    chk_str("client_id array -> comma list (non-strings skipped)", cel_policy_oauth_client_id("google"),
+            "web-1,ios-2,and-3");
+    load_policy("{ \"_oauth\": { \"apple\": { \"client_id\": \"com.x.app,com.x.web\" } } }");
+    chk_str("client_id comma string kept", cel_policy_oauth_client_id("apple"), "com.x.app,com.x.web");
+    load_policy("{ \"_oauth\": { \"google\": { \"client_id\": [] } } }");
+    chk_str("empty array -> NULL", cel_policy_oauth_client_id("google"), NULL);
+#undef cel_policy_oauth_client_id
 
     /* ---- per-app email From (bundle _mail) ---- */
     printf("per-app _mail From\n");

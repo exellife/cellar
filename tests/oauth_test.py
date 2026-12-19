@@ -173,6 +173,19 @@ def main():
     # multi-aud with azp == our client_id -> accepted (existing identity, no MFA).
     s, b = oauth("test", mint("oidc|link-1", LINK_EMAIL, aud=[AUD, "other-rp"], azp=AUD))
     chk("multi-aud + correct azp -> 200 (M-6)", s == 200 and bool((b or {}).get("token")), f"status={s}")
+    # ---- several client ids per provider (web + native apps of one product) ----
+    # Google iOS/Android with serverClientId: aud = web id, azp = the native id.
+    s, b = oauth("test", mint("oidc|link-1", LINK_EMAIL, aud=AUD, azp="test-android"))
+    chk("aud=web, azp=android (listed) -> 200", s == 200 and bool((b or {}).get("token")), f"status={s}")
+    # Apple native: aud = the bundle id (another listed client), no azp.
+    s, b = oauth("test", mint("oidc|link-1", LINK_EMAIL, aud="test-ios"))
+    chk("aud=ios client (listed) -> 200", s == 200 and bool((b or {}).get("token")), f"status={s}")
+    # azp naming a client that is NOT ours is still refused.
+    s, _ = oauth("test", mint("oidc|x", NEW_EMAIL, aud=AUD, azp="someone-elses-app"))
+    chk("aud=web, azp=unlisted -> 401", s == 401, f"status={s}")
+    # an unlisted aud, even if a prefix/substring of a listed one, is refused.
+    s, _ = oauth("test", mint("oidc|x", NEW_EMAIL, aud="test-io"))
+    chk("aud=prefix of a listed id -> 401", s == 401, f"status={s}")
     # future-dated iat (beyond skew) -> rejected.
     s, _ = oauth("test", mint("oidc|x", NEW_EMAIL, iat_delta=3600))
     chk("future-dated iat -> 401 (M-6)", s == 401, f"status={s}")

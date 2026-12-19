@@ -33,9 +33,11 @@ bool cel_oauth_enabled(void);
 
 /* Verify an ID token for `provider`: RS256 signature (>= 2048-bit key) against the
  * provider's JWKS, plus iss / aud / azp / exp / iat. `expected_audience` is the
- * client id the token's `aud` must match: pass a per-app client id (from the
- * bundle's `_oauth`) to override, or NULL to use the provider's process-wide
- * CEL_OAUTH_<NAME>_CLIENT_ID. If neither is set, verification fails closed. If
+ * client id, or a comma list of client ids (one product's web/iOS/Android
+ * clients), that the token's `aud` must contain one of; `azp`, when present,
+ * must also be in the list. Pass a per-app list (from the bundle's `_oauth`) to
+ * override, or NULL to use the provider's process-wide CEL_OAUTH_<NAME>_CLIENT_ID
+ * (also a comma list). If neither is set, verification fails closed. If
  * `expected_nonce` is non-NULL and non-empty, the token's nonce claim must match
  * it (front-channel replay defense; pass NULL to skip). Fills `out` and returns 0
  * on success; -1 on any failure, with a short reason in `errbuf` (log it, don't
