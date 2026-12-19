@@ -556,12 +556,15 @@ static int route(const portico_request_t *req, portico_response_t *res) {
         /* bind a connection (handlers' cellar.exec) + take the app write lock so
          * job writes serialize with request writes. */
         app_db_t *adb = app_db_current();
-        sqlite3 *c = adb ? app_db_conn_acquire(adb) : NULL;
+        /* write lock BEFORE the connection — the order every write path uses (review
+         * 2026-12 #11); connection-then-lock deadlocks against them under pool pressure. */
         if (adb) app_db_write_lock(adb);
+        sqlite3 *c = adb ? app_db_conn_acquire(adb) : NULL;
         cel_hooks_set_db(c);
         int n = cel_hooks_run_jobs(L, q, (long long)time(NULL), 60, budget);
+        c = cel_hooks_get_db();   /* run_jobs may have swapped it (notify fan-out) */
         cel_hooks_set_db(NULL);
-        if (adb) { app_db_write_unlock(adb); app_db_conn_release(adb, c); }
+        if (adb) { app_db_conn_release(adb, c); app_db_write_unlock(adb); }
 
         cJSON *o = cJSON_CreateObject();
         cJSON_AddNumberToObject(o, "processed", n);

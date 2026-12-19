@@ -27,6 +27,10 @@ int cel_hooks_install(cel_lua_t *L, char *errbuf, size_t errlen);
  * dispatch to the request's connection. Opaque (really sqlite3 *) to keep sqlite
  * out of this header. */
 void cel_hooks_set_db(void *sqlite3_conn);
+/* The connection currently bound (cel_hooks_set_db). cel_hooks_run_jobs may swap
+ * it (it re-acquires around an off-site notify, to keep lock-then-connection
+ * order), so a caller releases THIS after the batch, not the one it bound. */
+void *cel_hooks_get_db(void);
 
 /* ---- side-effect C API reachable from hooks via ffi.C ----
  * (the binary must be linked -rdynamic so these symbols resolve). */

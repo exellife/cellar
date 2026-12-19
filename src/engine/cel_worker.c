@@ -31,12 +31,15 @@ static void run_app_jobs(const cel_app_t *app) {
     cel_lua_t   *L = q ? cel_hook_app_state(cel_apps_current_hooks()) : NULL;
     if (q && L) {
         app_db_t *adb = app_db_current();
-        sqlite3  *c   = adb ? app_db_conn_acquire(adb) : NULL;
+        /* write lock BEFORE the connection — the order every write path uses (review
+         * 2026-12 #11); connection-then-lock deadlocks against them under pool pressure. */
         if (adb) app_db_write_lock(adb);
+        sqlite3  *c   = adb ? app_db_conn_acquire(adb) : NULL;
         cel_hooks_set_db(c);
         int n = cel_hooks_run_jobs(L, q, (long long)time(NULL), WORKER_VISIBILITY, WORKER_BUDGET);
+        c = cel_hooks_get_db();   /* run_jobs may have swapped it (notify fan-out) */
         cel_hooks_set_db(NULL);
-        if (adb) { app_db_write_unlock(adb); app_db_conn_release(adb, c); }
+        if (adb) { app_db_conn_release(adb, c); app_db_write_unlock(adb); }
         if (n > 0) LOG_DEBUG("job worker: ran %d job(s) for %s", n, app->host);
     }
     cel_apps_leave();

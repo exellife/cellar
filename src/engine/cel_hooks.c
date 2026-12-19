@@ -25,6 +25,7 @@
  * dispatcher (or a test) around a hook call to the request's connection. */
 static __thread sqlite3 *t_db = NULL;
 void cel_hooks_set_db(void *conn) { t_db = (sqlite3 *)conn; }
+void *cel_hooks_get_db(void) { return t_db; }
 
 /* ---- side-effect C API (called from Lua via ffi.C) ------------------------- */
 void cel_hook_log(int level, const char *msg) {
@@ -810,10 +811,20 @@ int cel_hooks_run_jobs(cel_lua_t *Lh, job_queue_t *q, long long now,
          * send can't stall request-thread writes, then re-take it for the rest of the
          * batch. A transient channel failure retries with backoff (like the Lua path). */
         if (job.type && strcmp(job.type, CEL_NOTIF_JOB_TYPE) == 0) {
+            /* Re-taking the lock while still holding a connection would invert the
+             * lock-then-connection order every write path uses (deadlock under pool
+             * pressure, review 2026-12 #11): hand the bound connection back before
+             * re-locking and acquire a fresh one after. The caller releases
+             * whatever cel_hooks_get_db() holds at the end. */
             app_db_t *napp = app_db_current();
+            sqlite3 *held = t_db;
             if (napp) app_db_write_unlock(napp);
-            int nrc = cel_notif_fanout(Lh, job.payload);
-            if (napp) app_db_write_lock(napp);
+            int nrc = cel_notif_fanout(Lh, job.payload);   /* reads on `held`, lock-free */
+            if (napp) {
+                if (held) app_db_conn_release(napp, held);
+                app_db_write_lock(napp);
+                t_db = app_db_conn_acquire(napp);
+            }
             if (nrc < 0) q->fail(q->ctx, job.id, "notify delivery failed", jobq_backoff_at(now, job.attempt));
             else         q->complete(q->ctx, job.id, now);
             job_free(&job);
