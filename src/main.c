@@ -958,6 +958,11 @@ static const cel_notif_channel_t NOTIF_EMAIL = { "email", notif_email_send };
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);   /* line-buffer logs even when redirected */
+    /* A peer that disconnects mid-write must cost us EPIPE on that one socket, not
+     * the process: portico's TLS path writes via SSL_write on a plain-fd BIO (no
+     * MSG_NOSIGNAL), and libcurl/SMTP sockets can do the same. Set before anything
+     * opens a socket (review 2026-12 #13). */
+    signal(SIGPIPE, SIG_IGN);
 
     if (argc >= 2 && strcmp(argv[1], "revoke-sessions") == 0)
         return run_revoke_sessions(argc, argv);

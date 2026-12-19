@@ -630,6 +630,13 @@ if(CELLAR_BUILD_TESTS)
         # and calling cellar.rt_emit per row, with a live subscriber, must not crash.
         add_test(NAME rt_bulk
             COMMAND bash ${CMAKE_SOURCE_DIR}/tests/rt_bulk_test.sh $<TARGET_FILE:cellar>)
+        # TLS SIGPIPE regression (review 2026-12 #13): clients that reset mid-write
+        # over HTTPS must not kill the process. Needs the openssl CLI for a cert.
+        find_program(OPENSSL_CLI openssl)
+        if(OPENSSL_CLI)
+            add_test(NAME tls_sigpipe
+                COMMAND bash ${CMAKE_SOURCE_DIR}/tests/tls_sigpipe_test.sh $<TARGET_FILE:cellar>)
+        endif()
         # WS keepalive: portico pings idle sockets + reaps silent peers, while
         # PONGing peers survive (CEL_WS_PING_INTERVAL=1 / CEL_WS_PONG_TIMEOUT=2).
         add_test(NAME ws_keepalive
