@@ -226,6 +226,11 @@ int cel_auth_delete_user(const char *email);
 
 /* Upsert a user with a given role (first-run seeding). Returns 0 on success. */
 int cel_auth_seed_user(const char *email, const char *password, const char *role);
+/* Seed variant for provisioning: `password` may be NULL (no password identity: the
+ * owner claims the account later); `email_verified` marks it verified; the user id
+ * goes to out_id (>= 37) when given. Returns 0 on success. */
+int cel_auth_seed_user_ex(const char *email, const char *password, const char *role,
+                          bool email_verified, char *out_id, size_t out_id_size);
 /* Convenience: cel_auth_seed_user(email, password, "admin"). */
 int cel_auth_seed_admin(const char *email, const char *password);
 

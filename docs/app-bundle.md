@@ -17,7 +17,7 @@ Companion docs: [`cellar-design.md`](cellar-design.md) (engine + hook contract �
 $CEL_APPS_DIR/                 # parent dir of all bundles (env)
 └── <host>/                    # one bundle, named after the routed Host
     ├── data.db                # SQLite: identity (cel_*) + app tables + sync state
-    ├── hooks.lua              # behavior: before/after/authorize/resolve/rpc/job/render_email
+    ├── hooks.lua              # behavior: before/after/authorize/resolve/rpc/job/render_email/on_provision
     ├── policies.json          # authz overrides (optional → built-in role defaults)
     ├── public/                # static front-end root, served at "/" (optional)
     ├── schema.sql             # app schema — a BUILD/DEPLOY input, NOT read at runtime
@@ -55,6 +55,10 @@ cp -r public hooks.lua policies.json  /path/to/apps/<host>/
 # 4. run cellar (front with TLS, point <host> DNS at it)
 CEL_APPS_DIR=/path/to/apps  cellar
 ```
+
+For self-service sign-up, `cellar create-app` does steps 1–3 as one idempotent,
+all-or-nothing command (template code copied or symlinked, migrations, owner, an
+`on_provision` seeding hook, control-DB registration): see [`provisioning.md`](provisioning.md).
 
 **Multi-app facts:**
 - Routes by Host; opens each bundle lazily on first request; an unconfigured Host is

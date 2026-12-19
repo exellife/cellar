@@ -630,6 +630,12 @@ static const char *PRELUDE =
 "  if res == nil then return nil, errm and tostring(errm) or 'rpc returned nil' end\n"
 "  return res\n"   /* a Lua value; the C side marshals it back to JSON */
 "end\n"
+"function __cel_on_provision(args_ptr, who_ptr)\n"   /* once, when the app is created */
+"  if type(on_provision) ~= 'function' then return true end\n"   /* absent → nothing to seed */
+"  local r, errm = on_provision(box(args_ptr, false), box(who_ptr, false))\n"
+"  if r == false then return false, errm and tostring(errm) or 'on_provision returned false' end\n"
+"  return true\n"
+"end\n"
 "function __cel_job(jtype, payload)\n"   /* called by cel_hooks_run_jobs per claimed job */
 "  if type(job) ~= 'function' then return true end\n"   /* no handler → drop (complete) */
 "  local ok, err = pcall(job, jtype, payload)\n"
@@ -876,6 +882,29 @@ cel_val_t *cel_hooks_rpc(cel_lua_t *Lh, const char *name, const cel_val_t *args,
     cJSON *result = lua_to_cval(L, -2, 0);
     lua_pop(L, 2);
     return (cel_val_t *)result;
+}
+
+int cel_hooks_on_provision(cel_lua_t *Lh, const cel_val_t *args, const cel_val_t *who,
+                           char *errbuf, size_t errlen) {
+    if (errbuf && errlen) errbuf[0] = '\0';
+    lua_State *L = (lua_State *)cel_lua_state(Lh);
+    if (!L) { if (errbuf && errlen) snprintf(errbuf, errlen, "no hook VM"); return -1; }
+    lua_getglobal(L, "__cel_on_provision");
+    lua_pushlightuserdata(L, (void *)args);
+    lua_pushlightuserdata(L, (void *)who);
+    if (cel_hook_pcall(L, 2, 2) != 0) {
+        if (errbuf && errlen) snprintf(errbuf, errlen, "%s", lua_tostring(L, -1));
+        LOG_ERROR("[hook] on_provision fault: %s", lua_tostring(L, -1));
+        lua_pop(L, 1);
+        return -1;
+    }
+    int ok = lua_toboolean(L, -2);
+    if (!ok && errbuf && errlen) {
+        const char *m = lua_tostring(L, -1);
+        snprintf(errbuf, errlen, "%s", m ? m : "on_provision failed");
+    }
+    lua_pop(L, 2);
+    return ok ? 0 : -1;
 }
 
 cel_val_t *cel_hooks_render_email(cel_lua_t *Lh, const char *kind, const cel_val_t *ctx) {

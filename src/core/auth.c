@@ -1204,8 +1204,15 @@ out:
 }
 
 int cel_auth_seed_user(const char *email, const char *password, const char *role) {
-    char hash[256];
-    if (cel_password_hash(password, hash, sizeof hash) != 0) return -1;
+    return cel_auth_seed_user_ex(email, password, role, false, NULL, 0);
+}
+
+int cel_auth_seed_user_ex(const char *email, const char *password, const char *role,
+                          bool email_verified, char *out_id, size_t out_id_size) {
+    if (out_id && out_id_size) out_id[0] = '\0';
+    if (!email || !*email || !role) return -1;
+    char hash[256] = {0};
+    if (password && cel_password_hash(password, hash, sizeof hash) != 0) return -1;
 
     app_db_t *app = app_db_current();
     if (!app) return -1;
@@ -1231,8 +1238,15 @@ int cel_auth_seed_user(const char *email, const char *password, const char *role
         if (f != 1 || !uid[0]) { LOG_ERROR("seed user failed: %s", sqlite3_errmsg(c)); goto out; }
     }
 
-    /* Upsert the password identity (re-seed updates the stored hash). */
-    {
+    if (email_verified) {
+        const char *p[1] = { uid };
+        if (!cel_db_exec(c, "UPDATE cel_users SET email_verified_at=COALESCE(email_verified_at, unixepoch()) "
+                            "WHERE id=?1", p, 1)) goto out;
+    }
+
+    /* Upsert the password identity (re-seed updates the stored hash). No password:
+     * an account the owner claims later (sign-in code, OAuth, or reset). */
+    if (password) {
         char iid[37]; cel_uuid_v4(iid, sizeof iid);
         const char *p[4] = { iid, uid, email, hash };
         if (!cel_db_exec(c, "INSERT INTO cel_identities(id, user_id, provider, provider_uid, secret) "
@@ -1246,6 +1260,7 @@ int cel_auth_seed_user(const char *email, const char *password, const char *role
     if (!tx(c, "COMMIT")) goto out;
     in_txn = false;
     rc = 0;
+    if (out_id && out_id_size) snprintf(out_id, out_id_size, "%s", uid);
 out:
     if (in_txn) tx(c, "ROLLBACK");
     app_db_conn_release(app, c);

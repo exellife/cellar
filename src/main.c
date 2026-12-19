@@ -32,6 +32,7 @@
 #include "engine/cel_apps.h"
 #include "engine/cel_hooks.h"
 #include "engine/cel_control.h"
+#include "engine/provision.h"
 #include "engine/cel_sync.h"
 #include <sqlite3.h>
 #include <time.h>
@@ -582,6 +583,109 @@ static int run_provision(int argc, char **argv) {
     return 0;
 }
 
+/* hook → auth adapters, defined with the server wiring below */
+static int hook_create_user_adapter(const char *, const char *, const char *, char *, int, char *, int);
+static int hook_set_password_adapter(const char *, const char *, char *, int);
+static int hook_set_active_adapter(const char *, int, char *, int);
+static int hook_delete_user_adapter(const char *, char *, int);
+
+/* Read a whole file (or stdin for "-") into a malloc'd NUL-terminated string. */
+static char *slurp(const char *path) {
+    FILE *f = strcmp(path, "-") ? fopen(path, "rb") : stdin;
+    if (!f) return NULL;
+    size_t cap = 4096, n = 0;
+    char *buf = malloc(cap);
+    for (size_t r; buf && (r = fread(buf + n, 1, cap - n - 1, f)) > 0; ) {
+        n += r;
+        if (n + 1 >= cap) {
+            if (cap >= (16u << 20)) { free(buf); buf = NULL; break; }   /* 16 MiB seed cap */
+            char *nb = realloc(buf, cap *= 2);
+            if (!nb) { free(buf); buf = NULL; }
+            buf = nb;
+        }
+    }
+    if (f != stdin) fclose(f);
+    if (buf) buf[n] = '\0';
+    return buf;
+}
+
+/* `cellar create-app <host> --admin <email> [--template <dir>] [--link]
+ *                    [--seed <file.json|->] [--email-verified]`
+ * The provisioner contract (docs/provisioning.md): one idempotent step that
+ * provisions + migrates + seeds + registers. The admin password, if any, comes from
+ * CEL_ADMIN_PASSWORD (never argv: it would show in `ps`). Prints ONE JSON line on
+ * stdout; exit 0 ok, 2 usage, 3 bad/reserved host, 4 conflict, 1 other failure. */
+static int run_create_app(int argc, char **argv) {
+    const char *usage = "usage: cellar create-app <host> --admin <email> [--template <dir>] [--link] "
+                        "[--seed <file.json|->] [--email-verified]\n";
+    if (argc < 3 || argv[2][0] == '-') { fputs(usage, stderr); return 2; }
+    cel_provision_opts_t o = { .host = argv[2] };
+    const char *seed_path = NULL;
+    for (int i = 3; i < argc; i++) {
+        if (!strcmp(argv[i], "--admin") && i + 1 < argc)         o.admin_email = argv[++i];
+        else if (!strcmp(argv[i], "--template") && i + 1 < argc) o.template_dir = argv[++i];
+        else if (!strcmp(argv[i], "--seed") && i + 1 < argc)     seed_path = argv[++i];
+        else if (!strcmp(argv[i], "--link"))                      o.link = true;
+        else if (!strcmp(argv[i], "--email-verified"))            o.email_verified = true;
+        else { fprintf(stderr, "create-app: unknown option '%s'\n", argv[i]); fputs(usage, stderr); return 2; }
+    }
+    if (!o.admin_email) { fputs(usage, stderr); return 2; }
+    if (o.link && !o.template_dir) { fputs("create-app: --link needs --template\n", stderr); return 2; }
+
+    const char *lvl = getenv("CEL_LOG_LEVEL");
+    logger_init(lvl ? logger_string_to_level(lvl) : LOG_LEVEL_WARN, NULL, 1);   /* stdout is the JSON result */
+    o.apps_dir       = env_str("CEL_APPS_DIR", "");
+    o.domain         = getenv("CEL_PROVISION_DOMAIN");
+    o.reserved_extra = getenv("CEL_PROVISION_RESERVED");
+    const char *pw   = getenv("CEL_ADMIN_PASSWORD");
+    o.admin_password = (pw && *pw) ? pw : NULL;
+    /* The registry is written by the provisioner itself, last; the app is opened
+     * from staging with routing ungated. */
+    static char cdb[1024];
+    const char *ce = getenv("CEL_CONTROL_DB");
+    snprintf(cdb, sizeof cdb, "%s", ce ? ce : "");
+    o.control_db = cdb[0] ? cdb : NULL;
+    unsetenv("CEL_CONTROL_DB");
+
+    char *seed = NULL;
+    int rc;
+    cel_provision_result_t res = {0};
+    if (seed_path && !(seed = slurp(seed_path))) {
+        snprintf(res.message, sizeof res.message, "could not read the seed '%s'", seed_path);
+        rc = CEL_PROV_ERROR;
+    } else if (o.admin_password && strlen(o.admin_password) > 128 /* api.c MAX_PASSWORD_LEN */) {
+        snprintf(res.message, sizeof res.message, "CEL_ADMIN_PASSWORD is too long");
+        rc = CEL_PROV_ERROR;
+    } else if (cel_crypto_init() != 0) {
+        snprintf(res.message, sizeof res.message, "crypto init failed");
+        rc = CEL_PROV_ERROR;
+    } else {
+        o.seed_json = seed;
+        cel_hooks_set_user_creator(hook_create_user_adapter);   /* on_provision may create staff */
+        cel_hooks_set_password_setter(hook_set_password_adapter);
+        cel_hooks_set_user_activator(hook_set_active_adapter);
+        cel_hooks_set_user_deleter(hook_delete_user_adapter);
+        rc = cel_provision_create(&o, &res);
+    }
+    free(seed);
+
+    cJSON *out = cJSON_CreateObject();
+    cJSON_AddStringToObject(out, "status", rc == CEL_PROV_OK ? "ok" : "error");
+    cJSON_AddStringToObject(out, "host", argv[2]);
+    if (rc == CEL_PROV_OK) {
+        cJSON_AddBoolToObject(out, "created", res.created);
+        if (res.created) cJSON_AddStringToObject(out, "admin_id", res.admin_id);
+    } else {
+        cJSON_AddStringToObject(out, "message", res.message);
+    }
+    char *line = cJSON_PrintUnformatted(out);
+    if (line) { puts(line); free(line); }
+    cJSON_Delete(out);
+    fflush(stdout);
+    logger_shutdown();
+    return rc;
+}
+
 /* `cellar migrate <host>` — apply pending app-schema migrations from the bundle's
  * migrations/ dir to its data.db, after a consistent VACUUM-INTO backup. Idempotent;
  * see docs/app-bundle.md §4. Forward-only; restore from the backup (or `cellar
@@ -729,7 +833,16 @@ static int run_export(int argc, char **argv) {
         char pub_from[1500], pub_to[1500];
         snprintf(pub_from, sizeof pub_from, "%s/public", bundle);
         snprintf(pub_to,   sizeof pub_to,   "%s/public", staging);
-        if (path_exists(pub_from)) { char *cp[] = { "cp", "-a", pub_from, pub_to, NULL }; run_argv(cp); }
+        /* "<public>/." copies the CONTENTS of public/ — through a top-level symlink
+         * (a create-app --link bundle shares its release), so the archive holds the
+         * files, not a link to a path on this machine. Links inside stay links. */
+        if (path_exists(pub_from)) {
+            char pub_src[1510];
+            snprintf(pub_src, sizeof pub_src, "%s/.", pub_from);
+            mkdir(pub_to, 0755);
+            char *cp[] = { "cp", "-a", pub_src, pub_to, NULL };
+            run_argv(cp);
+        }
 
         char *tar[] = { "tar", "-czf", argv[3], "-C", staging, ".", NULL };
         if (run_argv(tar) != 0) { LOG_ERROR("export: tar failed"); ok = 0; }
@@ -1028,6 +1141,8 @@ int main(int argc, char **argv) {
         return run_send_test_mail(argc, argv);
     if (argc >= 2 && strcmp(argv[1], "provision") == 0)
         return run_provision(argc, argv);
+    if (argc >= 2 && strcmp(argv[1], "create-app") == 0)
+        return run_create_app(argc, argv);
     if (argc >= 2 && strcmp(argv[1], "migrate") == 0)
         return run_migrate(argc, argv);
     if (argc >= 2 && strcmp(argv[1], "export") == 0)

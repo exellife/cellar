@@ -116,6 +116,13 @@ void cel_hooks_after(cel_lua_t *L, const char *op, const char *table,
 cel_val_t *cel_hooks_rpc(cel_lua_t *L, const char *name, const cel_val_t *args,
                          const cel_val_t *who, char *errbuf, size_t errlen);
 
+/* on_provision(args, who): runs ONCE when `cellar create-app` creates the app, as
+ * its admin, to seed initial data from `args` (the provisioner's seed JSON).
+ * Returns 0 on success (also when absent), -1 + errbuf if it raised or returned
+ * false — the caller then discards the whole new app. */
+int cel_hooks_on_provision(cel_lua_t *L, const cel_val_t *args, const cel_val_t *who,
+                           char *errbuf, size_t errlen);
+
 /* render_email(kind, ctx): let the bundle produce a branded email body. `kind` is
  * "verify_email" | "password_reset" | "notification"; `ctx` is a value object with
  * the relevant fields (url, token, email, title, body, …). Returns an OWNED result

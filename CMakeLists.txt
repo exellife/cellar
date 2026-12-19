@@ -503,6 +503,10 @@ if(CELLAR_BUILD_TESTS)
         # different authz for the same request (policy bound per request).
         add_test(NAME perapp_policy
             COMMAND bash ${CMAKE_SOURCE_DIR}/tests/perapp_policy_test.sh $<TARGET_FILE:cellar>)
+        # `cellar create-app` (automated provisioning): host checks, template copy /
+        # symlink, migrations, on_provision seeding, cleanup on failure, idempotency.
+        add_test(NAME create_app
+            COMMAND bash ${CMAKE_SOURCE_DIR}/tests/create_app_test.sh $<TARGET_FILE:cellar>)
         # Control-plane registry (design §11): CEL_CONTROL_DB gates routing to
         # registered+active hosts; suspend/resume take effect on a running server.
         add_test(NAME control_plane
